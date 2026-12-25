@@ -11,11 +11,25 @@ from ..core.audit import add_log
 router=APIRouter()
 def file(pid):
  p=PROJECTS_DIR/pid/'labor.json'; alt=Path.cwd()/'data'/'projects'/pid/'labor.json'; p=alt if alt.parent.exists() else p; d=read_json(p,{'workers':{},'monthly_records':{}}); return p,(d if isinstance(d,dict) else {'workers':{},'monthly_records':{}})
+def recompute_worker_exit_status(data: dict):
+    latest = {}
+    for month, types in sorted(data.get('monthly_records', {}).items()):
+        for bucket in types.values():
+            records = bucket if isinstance(bucket, list) else ([bucket] if 'id_card' in bucket else bucket.values())
+            for rec in records:
+                cid = str(rec.get('id_card', '')).strip().upper()
+                exit_date = str(rec.get('exit_date') or '').strip()
+                if cid and exit_date: latest[cid] = exit_date
+    for cid, worker in data.get('workers', {}).items():
+        manual_date = str(worker.get('manual_exit_date') or '').strip()
+        worker['exit_date'] = manual_date or latest.get(cid.upper(), '')
+        worker['status'] = '离职' if worker['exit_date'] or worker.get('manual_status') == '离职' else '在职'
+
 def summary_data(pid, year: Optional[str]=None):
  _,d=file(pid); all_months=sorted(d['monthly_records']); years=sorted({m[:4] for m in all_months if len(m)>=4 and m[:4].isdigit()}); months=[m for m in all_months if not year or year=='all' or m.startswith(f'{year}-')]; rows=[]; totals={k:Decimal('0.00') for k in ['days','wage','overtime','paid','exit']}
  for card in d['workers'].values():
   card=dict(card); card.setdefault('settlement_records', []); card['status']='离职' if str(card.get('exit_date','')).strip() else card.get('status','在职')
-  m={}; vals={k:Decimal('0.00') for k in totals}
+  m={}; vals={k:Decimal('0.00') for k in totals}; total_hours=Decimal('0.00'); total_otdays=Decimal('0.00')
   for month,types in d['monthly_records'].items():
    if month not in months: continue
    for typ, bucket in types.items():
@@ -33,10 +47,10 @@ def summary_data(pid, year: Optional[str]=None):
       overtime_days=Decimal(str(r.get('overtime_days','0.00') or '0.00'))
       o=Decimal(str(r.get('overtime_wage','0.00') or '0.00'))
      hours=Decimal(str(r.get('overtime_hours','0.00') or '0.00')); p=Decimal(str(r.get('paid','0.00') or '0.00'))
-     vals['days']+=a;vals['wage']+=w;vals['overtime']+=o;vals['paid']+=p
+     vals['days']+=a;vals['wage']+=w;vals['overtime']+=o;vals['paid']+=p; total_hours+=hours; total_otdays+=overtime_days
      prev=m.get(month,{'days':'0.00','paid':'0.00','payable':'0.00','overtime_hours':'0.00','overtime_days':'0.00','overtime_wage':'0.00'})
-     m[month]={'days':str(Decimal(prev['days'])+a),'paid':str(Decimal(prev['paid'])+p),'payable':str(Decimal(prev['payable'])+w),'overtime_hours':str(Decimal(prev['overtime_hours'])+hours),'overtime_days':str(Decimal(prev['overtime_days'])+overtime_days),'overtime_wage':str(Decimal(prev['overtime_wage'])+o)}
-  exit_allowed=not year or year=='all' or str(card.get('exit_date','')).startswith(f'{year}-'); vals['exit']=Decimal(card.get('exit_settlement_paid','0.00')) if exit_allowed else Decimal('0.00'); [totals.__setitem__(k,totals[k]+vals[k]) for k in totals]; rows.append({**card,'total_days':str(vals['days']),'total_wage':str(vals['wage']),'total_overtime_wage':str(vals['overtime']),'total_paid':str(vals['paid']),'total_exit_paid':str(vals['exit']),'total_arrears':str(vals['wage']+vals['overtime']-vals['paid']-vals['exit']),'monthly':m})
+     m[month]={'days':str(Decimal(prev['days'])+a),'paid':str(Decimal(prev['paid'])+p),'payable':str(Decimal(prev['payable'])+w),'overtime_hours':str(Decimal(prev['overtime_hours'])+hours),'overtime_days':str(Decimal(prev['overtime_days'])+overtime_days),'overtime_wage':str(Decimal(prev['overtime_wage'])+o),'exit_date':str(r.get('exit_date') or prev.get('exit_date','')).strip(),'remark':r.get('remark') or prev.get('remark','')}
+  exit_allowed=not year or year=='all' or str(card.get('exit_date','')).startswith(f'{year}-'); vals['exit']=Decimal(card.get('exit_settlement_paid','0.00')) if exit_allowed else Decimal('0.00'); [totals.__setitem__(k,totals[k]+vals[k]) for k in totals]; rows.append({**card,'total_overtime_hours':str(total_hours),'total_overtime_days':str(total_otdays),'total_days':str(vals['days']),'total_wage':str(vals['wage']),'total_overtime_wage':str(vals['overtime']),'total_paid':str(vals['paid']),'total_exit_paid':str(vals['exit']),'total_arrears':str(vals['wage']+vals['overtime']-vals['paid']-vals['exit']),'monthly':m})
  rows.sort(key=lambda x:x.get('status')=='离职'); return {'years':years,'months':months,'kpi':{'total_workers':len(rows),'active_workers':sum(x.get('status')!='离职' for x in rows),'exited_workers':sum(x.get('status')=='离职' for x in rows),'total_days':str(totals['days']),'total_wage':str(totals['wage']),'total_overtime_wage':str(totals['overtime']),'total_paid':str(totals['paid']),'total_exit_paid':str(totals['exit']),'total_arrears':str(totals['wage']+totals['overtime']-totals['paid']-totals['exit'])},'rows':rows}
 @router.get('/projects/{project_id}/labor/summary')
 def summary(project_id, year: Optional[str]=None):return summary_data(resolve_project_id(project_id),year)
@@ -54,9 +68,16 @@ def edit(project_id,id_card,payload:dict):
  if payload.get('delete_settlement_id'):
   sid=payload['delete_settlement_id']; w['settlement_records']=[r for r in w['settlement_records'] if r.get('id')!=sid]
  w['exit_settlement_paid']=format(sum((Decimal(str(r.get('amount','0') or '0')) for r in w['settlement_records']),Decimal('0.00')),'f')
- if payload.get('mark_exited'): w['status']='离职'
- if str(w.get('exit_date','')).strip(): w['status']='离职'
- elif 'exit_date' in payload and not str(payload.get('exit_date','')).strip(): w['status']='在职'
+ if payload.get('mark_exited'):
+  w['manual_status']='离职'
+  if str(payload.get('exit_date') or '').strip(): w['manual_exit_date']=payload['exit_date']
+ elif 'exit_date' in payload:
+  w['manual_exit_date']=str(payload.get('exit_date') or '').strip()
+  w['manual_status']='离职' if w['manual_exit_date'] else ''
+ elif payload.get('status')=='离职': w['manual_status']='离职'
+ if payload.get('status')=='在职' and not payload.get('mark_exited') and not payload.get('exit_date'):
+  w['manual_exit_date']=''; w['manual_status']=''
+ recompute_worker_exit_status(d)
  write_json(p,d); add_log(project_id,action='import',module='labor',source_channel='web',status='completed',record_count=1,summary='员工档案/结算记录已更新'); return summary_data(project_id)
 @router.get('/projects/{project_id}/labor/export')
 def export(project_id, year: Optional[str]=None):
@@ -118,4 +139,5 @@ def clear_labor(project_id: str, payload: dict):
             ids={str(r.get('id_card','')).upper() for m in d.get('monthly_records',{}).values() for b in m.values() for r in (b if isinstance(b,list) else [b])}
             d['workers']={k:v for k,v in d.get('workers',{}).items() if k.upper() in ids}
     else: raise HTTPException(400,'invalid scope')
+    recompute_worker_exit_status(d)
     write_json(p,d); add_log(project_id,action='clear',module='labor',source_channel='web',status='completed',summary='清除劳务数据'); return summary_data(project_id)

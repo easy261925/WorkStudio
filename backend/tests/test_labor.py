@@ -132,3 +132,47 @@ def test_delete_pending_review_item(tmp_path, monkeypatch):
  assert response.status_code==200
  assert response.json()['deleted_id']=='delete-me'
  assert all(x.get('id')!='delete-me' for x in client.get('/api/staging').json())
+
+def test_clear_exit_month_restores_active_status(isolate_data):
+ from fastapi.testclient import TestClient
+ from app.main import app
+ import app.routers.staging as staging
+ client=TestClient(app)
+ for month, exit_date in [('2026-06',''),('2026-07','2026-07-15')]:
+  write_json(staging.P,[{'id':month,'project_id':'p','module':'labor'}])
+  rec={'id_card':'A','name':'员工A','month':month,'sheet_type':'attendance','days':'10.00','wage':'1000.00','paid':'0.00','exit_date':exit_date,'remark':month+'备注'}
+  assert client.post(f'/api/staging/{month}/approve',json={'payload':{'records':[rec]}}).status_code==200
+ summary=client.get('/api/projects/p/labor/summary').json()
+ assert summary['kpi']['exited_workers']==1
+ assert summary['rows'][0]['monthly']['2026-06']['exit_date']==''
+ assert summary['rows'][0]['monthly']['2026-07']['exit_date']=='2026-07-15'
+ response=client.post('/api/projects/p/labor/clear',json={'scope':'month_all','month':'2026-07','remove_orphan_workers':True})
+ assert response.status_code==200
+ worker=response.json()['rows'][0]
+ assert worker['status']=='在职' and worker['exit_date']==''
+ assert response.json()['kpi']['exited_workers']==0
+
+def test_manual_exit_survives_clear(isolate_data):
+ import app.routers.labor as labor
+ write_json(labor.PROJECTS_DIR/'p'/'labor.json',{'workers':{'A':{'id_card':'A','exit_settlement_paid':'0.00'}},'monthly_records':{'2026-06':{'attendance':[{'id_card':'A','exit_date':''}]},'2026-07':{'attendance':[{'id_card':'A','exit_date':'2026-07-15'}]}}})
+ labor.edit('p','A',{'exit_date':'2026-08-01'})
+ result=labor.clear_labor('p',{'scope':'month_all','month':'2026-07'})
+ assert result['rows'][0]['exit_date']=='2026-08-01'
+ result=labor.edit('p','A',{'exit_date':''})
+ assert result['rows'][0]['status']=='在职'
+
+def test_summary_overtime_totals_follow_year(isolate_data):
+ from app.routers import labor
+ records={
+  '2026-06':{'overtime':[{'id_card':'A','overtime_hours':'0.10','overtime_days':'0.20'}]},
+  '2026-07':{'overtime':[{'id_card':'A','overtime_hours':'0.20','overtime_days':'5.83'}]},
+  '2027-01':{'overtime':[{'id_card':'A','overtime_hours':'12.50','overtime_days':'2.50'}]},
+ }
+ write_json(labor.PROJECTS_DIR/'p'/'labor.json',{'workers':{'A':{'id_card':'A'}},'monthly_records':records})
+ all_row=labor.summary_data('p')['rows'][0]
+ assert all_row['total_overtime_hours']=='12.80'
+ assert all_row['total_overtime_days']=='8.53'
+ year_row=labor.summary_data('p','2026')['rows'][0]
+ assert year_row['total_overtime_hours']=='0.30'
+ assert year_row['total_overtime_days']=='6.03'
+ assert list(year_row['monthly'])==['2026-06','2026-07']

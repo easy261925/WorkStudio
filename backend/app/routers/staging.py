@@ -28,7 +28,9 @@ def approve(item_id:str, req:ApprovalRequest):
     if not isinstance(rec,dict): continue
     cid=str(rec.get('id_card') or rec.get('name') or '').strip().upper()
     if not cid: raise ValueError('劳务记录缺少 id_card 或 name')
-    data['workers'].setdefault(cid,{'id_card':cid,'name':rec.get('name',''),'trade':rec.get('trade',''),'status':'离职' if rec.get('exit_date') else '在职','daily_wage':rec.get('daily_wage','0.00'),'exit_settlement_paid':'0.00'}); w=data['workers'][cid]; w.update({k:rec[k] for k in ['name','entry_date','exit_date','bank_account','remark'] if rec.get(k)}); w['status']='离职' if str(w.get('exit_date','')).strip() else w.get('status','在职'); month=rec.get('month','unknown'); st=rec.get('sheet_type','attendance'); data['monthly_records'].setdefault(month,{}).setdefault(st,[]); bucket=data['monthly_records'][month][st]; bucket[:]=[x for x in bucket if str(x.get('id_card','')).upper()!=cid]; bucket.append({**rec,'id_card':cid})
+    data['workers'].setdefault(cid,{'id_card':cid,'name':rec.get('name',''),'trade':rec.get('trade',''),'status':'离职' if rec.get('exit_date') else '在职','daily_wage':rec.get('daily_wage','0.00'),'exit_settlement_paid':'0.00'}); w=data['workers'][cid]; w.update({k:rec[k] for k in ['name','entry_date','exit_date','bank_account','remark'] if rec.get(k)}); w['status']='离职' if str(w.get('exit_date','')).strip() else w.get('status','在职'); month=rec.get('month','unknown'); st=rec.get('sheet_type','attendance'); data['monthly_records'].setdefault(month,{}).setdefault(st,[]); bucket=data['monthly_records'][month][st]; bucket[:]=[x for x in bucket if str(x.get('id_card','')).upper()!=cid]; bucket.append({**rec,'id_card':cid,'exit_date':rec.get('exit_date') or '', 'remark':rec.get('remark') or ''})
+   from .labor import recompute_worker_exit_status
+   recompute_worker_exit_status(data)
    write_json(project/'labor.json',data)
   if item.get('module')=='labor':
    result_count=len(data['workers'])
