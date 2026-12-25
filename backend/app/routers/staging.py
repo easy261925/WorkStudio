@@ -1,20 +1,36 @@
 from fastapi import APIRouter,HTTPException
 from pathlib import Path
+from filelock import FileLock
+from functools import wraps
 from pydantic import BaseModel
 from ..core.storage import read_json,write_json,PROJECTS_DIR,STAGING_FILE,resolve_project_id
 from ..models.schemas import ApprovalRequest
 from ..parsers import parse_file
 from ..core.audit import update_log
 router=APIRouter(); P=STAGING_FILE
+def queue_transaction(fn):
+ @wraps(fn)
+ def wrapped(*args, **kwargs):
+  P.parent.mkdir(parents=True,exist_ok=True)
+  with FileLock(str(P)+'.transaction.lock'):
+   return fn(*args, **kwargs)
+ return wrapped
 class ReparseRequest(BaseModel): model:str
 @router.get('/staging')
 def pending(): return read_json(P,[])
 @router.post('/staging/{item_id}/approve')
+@queue_transaction
 def approve(item_id:str, req:ApprovalRequest):
  items=read_json(P,[]) or []; item=next((x for x in items if x['id']==item_id),None)
  if not item: raise HTTPException(404,'pending item not found')
  try:
   item['project_id']=resolve_project_id(item['project_id'])
+  if item.get('module')=='material_limits':
+   from .material_limits import approve_import
+   count=approve_import(item,req.payload)
+   write_json(P,[x for x in items if x['id']!=item_id])
+   update_log(item['project_id'],item_id,status='approved',record_count=count,summary=f'入账 {count} 条物料报价')
+   return {'summary':{'count':count}}
   project=PROJECTS_DIR/item['project_id']; project.mkdir(parents=True,exist_ok=True)
   payload=req.payload or {}; raw=payload.get('records',payload.get('payload',{}).get('records',payload if isinstance(payload,dict) else {})); records=raw if isinstance(raw,list) else [raw]
   record={**payload,'source_files':item.get('source_files',[])}; target=project/f"{item['module']}.json"; rows=read_json(target,[]) or []
@@ -40,6 +56,7 @@ def approve(item_id:str, req:ApprovalRequest):
  except HTTPException: raise
  except Exception as exc: raise HTTPException(400,detail=f'核验入账失败：{exc}')
 @router.delete('/staging/{item_id}')
+@queue_transaction
 def delete_pending(item_id: str):
  items=read_json(P,[]) or []
  item=next((x for x in items if x.get('id')==item_id),None)
@@ -50,9 +67,17 @@ def delete_pending(item_id: str):
  return {'ok':True,'deleted_id':item_id,'remaining':len(new_items)}
 
 @router.post('/staging/{item_id}/reparse')
+@queue_transaction
 def reparse(item_id:str, req:ReparseRequest):
  items=read_json(P,[]) or []; item=next((x for x in items if x['id']==item_id),None)
  if not item: raise HTTPException(404,'pending item not found')
+ if item.get('module')=='material_limits':
+  from ..parsers.material_limit_parser import parse
+  source=Path(item['vault_path'])
+  if not source.is_file(): raise HTTPException(404,'原稿不存在')
+  item.update(parse(source,item['project_id'],req.model,item.get('defaults',{})))
+  write_json(P,items)
+  return item
  source=Path(item.get('vault_path','')); result=parse_file(source, req.model) if source.exists() else None
  if result is None: raise HTTPException(404,'source file not found')
  item.update(payload={'records':result.extracted_records},uncertain_fields=result.uncertain_fields,validation_warnings=result.validation_warnings,confidence=result.confidence,source_anchors=result.source_anchors,parsed_by_model=req.model); write_json(P,items); return item

@@ -13,3 +13,16 @@
 .compact-upload-wrap .ant-upload-wrapper .ant-upload-drag,.compact-upload-wrap .ant-upload-drag{height:96px!important;max-height:96px!important;min-height:96px!important}.compact-upload-wrap .ant-upload-btn{padding:12px 16px!important;display:flex;flex-direction:column;align-items:center;justify-content:center}.selected-file{display:flex;justify-content:space-between;align-items:center;background:#f5f5f5;border-radius:6px;padding:5px 10px;margin-top:6px;font-size:12px}
 
 .labor-kpi-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:12px}.labor-kpi-grid>.ant-col{min-width:0;padding:0!important}.labor-kpi-grid .ant-card-body{padding:12px;min-width:0}.labor-kpi-grid .ant-statistic-content{font-size:clamp(16px,1.5vw,22px);white-space:nowrap}.labor-month-footer{background:#fafafa;padding:8px 12px;font-size:13px;line-height:1.8;white-space:normal}.labor-month-footer b{font-variant-numeric:tabular-nums}@media(max-width:1100px){.labor-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.labor-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.material-limits-page { min-width: 0; }
+.material-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.material-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-bottom: 14px; }
+.material-kpis .ant-card { min-width: 0; }
+.material-kpis strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.material-meta { color: #737373; font-size: 12px; }
+.material-converted { padding: 8px 12px; margin-bottom: 12px; background: #f6ffed; color: #237804; font-weight: 600; }
+.material-limits-page .ant-table-cell { white-space: nowrap; }
+.quote-first { background: #237804; color: white; border-radius: 4px; padding: 5px 8px; }
+.quote-first .material-meta, .quote-first .ant-btn-link { color: white; }
+.quote-top { background: #f6ffed; border-radius: 4px; padding: 5px 8px; }
+@media(max-width:900px) { .material-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }

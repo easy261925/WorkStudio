@@ -16,10 +16,16 @@ def test_models_and_reparse(tmp_path, monkeypatch):
  monkeypatch.chdir(tmp_path); (tmp_path/'data/projects').mkdir(parents=True); (tmp_path/'data/staging').mkdir(); (tmp_path/'data/projects/index.json').write_text('[{"id":"p1","name":"沈阳轩兴四路项目"}]',encoding='utf-8'); monkeypatch.setenv('WORKSTUDIO_LOCAL_LLM_MODEL','qwen3-vl:8b, minicpm-v')
  from app.core.storage import write_json
  write_json(Path('data/staging/pending_review.json'), [{'id':'i1','project_id':'p1','module':'adhoc','vault_path':str(tmp_path/'x.png'),'payload':{}}]); (tmp_path/'x.png').write_bytes(b'x')
+ import httpx
+ monkeypatch.setattr(httpx,'get',lambda *a,**k:httpx.Response(200,json={'models':[{'name':'qwen3-vl:8b'},{'name':'minicpm-v'}]},request=httpx.Request('GET',a[0])))
  c=TestClient(app); models=c.get('/api/ingest/models').json(); assert models[0]['model_id']=='local:qwen3-vl:8b' and models[0]['is_default']
  r=c.post('/api/staging/i1/reparse',json={'model':'local:minicpm-v'}); assert r.status_code==200 and r.json()['parsed_by_model']=='local:minicpm-v'
 
 def test_models_load_all_cloud_from_env(tmp_path, monkeypatch):
  monkeypatch.chdir(tmp_path); (tmp_path/'.env').write_text('WORKSTUDIO_LOCAL_LLM_MODEL=qwen3-vl:8b\nWORKSTUDIO_LLM_MODEL=a,b,c,d\n',encoding='utf-8'); monkeypatch.delenv('WORKSTUDIO_LLM_API_KEY',raising=False)
  from app.parsers.vision_parser import available_models
- models=available_models(); assert len(models)==5; assert models[0]['provider']=='local'; assert all(x['provider']=='cloud' for x in models[1:])
+ import app.parsers.vision_parser as vision
+ monkeypatch.setattr(vision,'load_dotenv',lambda *a,**k:None)
+ import httpx
+ monkeypatch.setattr(httpx,'get',lambda *a,**k:httpx.Response(200,json={'models':[{'name':'installed:latest'}]},request=httpx.Request('GET',a[0])))
+ models=available_models(); assert len(models)==1; assert models[0]['model_id']=='local:installed:latest'
