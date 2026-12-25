@@ -1,0 +1,21 @@
+INFO:     127.0.0.1:42215 - "GET /docs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40846 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5537 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11987 - "GET /api/projects/%E6%B2%88%E9%98%B3%E8%BD%A9%E5%85%B4%E5%9B%9B%E8%B7%AF%E9%A1%B9%E7%9B%AE/labor/summary?year=all HTTP/1.1" 200 OK
+INFO:     127.0.0.1:20819 - "GET /api/projects/%E6%B2%88%E9%98%B3%E8%BD%A9%E5%85%B4%E5%9B%9B%E8%B7%AF%E9%A1%B9%E7%9B%AE/labor/summary?year=all HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7864 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:20819 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43299 - "GET /docs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:31200 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4718 - "GET /api/projects/%E6%B2%88%E9%98%B3%E8%BD%A9%E5%85%B4%E5%9B%9B%E8%B7%AF%E9%A1%B9%E7%9B%AE/labor/summary?year=all HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52515 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37461 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8048 - "GET /api/projects/%E6%B2%88%E9%98%B3%E8%BD%A9%E5%85%B4%E5%9B%9B%E8%B7%AF%E9%A1%B9%E7%9B%AE/labor/summary?year=all HTTP/1.1" 200 OK
+INFO:     127.0.0.1:27792 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:20336 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54068 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:31873 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3007 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3007 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5589 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:5589 - "POST /api/system/update HTTP/1.1" 400 Bad Request

@@ -1,0 +1,21 @@
+Traceback (most recent call last):
+  File "D:\WorkStudio\WorkStudio\scripts\dev.py", line 14, in <module>
+    threading.Thread(target=run_backend, daemon=True).start(); run_frontend()
+                                                               ^^^^^^^^^^^^^^
+  File "D:\WorkStudio\WorkStudio\scripts\dev.py", line 7, in run_frontend
+    subprocess.run(['npm', 'run', 'dev'], cwd=ROOT / 'frontend', check=True)
+  File "C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1221-1159-0_26.1221.1159.0_x64__3k8sg7r9htsxt\dependencies\python\Lib\subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1221-1159-0_26.1221.1159.0_x64__3k8sg7r9htsxt\dependencies\python\Lib\subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1221-1159-0_26.1221.1159.0_x64__3k8sg7r9htsxt\dependencies\python\Lib\subprocess.py", line 1538, in _execute_child
+    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [WinError 2] 系统找不到指定的文件。
+INFO:     Will watch for changes in these directories: ['D:\\WorkStudio\\WorkStudio\\backend']
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [24132] using WatchFiles
+INFO:     Started server process [30488]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
