@@ -1,0 +1,10 @@
+data/*
+!data/.gitkeep
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+.env
+
+data/
+backend/data/

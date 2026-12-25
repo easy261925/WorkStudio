@@ -1,0 +1,1 @@
+export function formatNumber(val:string|number|undefined):string{if(val===undefined||val===null||val==='')return '0';const n=Number(val);if(!Number.isFinite(n))return '0';return n.toFixed(4).replace(/\.?(0+)$/,'')}
