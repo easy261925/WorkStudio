@@ -12,15 +12,14 @@ def _fallback(rows,module):
 def infer_excel_mapping(sheet_preview_rows,module_hint='adhoc',model_id=None):
  model_id=model_id or 'local:'+os.getenv('WORKSTUDIO_LOCAL_LLM_MODEL','qwen3-vl:8b').split(',')[0].strip()
  try:
-  import httpx
-  if model_id.startswith('local:'): base=os.getenv('WORKSTUDIO_LOCAL_LLM_BASE_URL','http://localhost:11434/v1')
-  else: base=os.getenv('WORKSTUDIO_LLM_BASE_URL','').split(',')[0]
-  if not base: raise RuntimeError('no base url')
+  from .llm_client import request_model
   prompt=json.dumps({'schema':SCHEMAS.get(module_hint,SCHEMAS['adhoc']),'preview':sheet_preview_rows},ensure_ascii=False)
-  r=httpx.post(base.rstrip('/')+'/chat/completions',json={'model':model_id.split(':',1)[-1],'messages':[{'role':'user','content':prompt}], 'response_format':{'type':'json_object'}},timeout=5)
-  data=r.json(); content=data['choices'][0]['message']['content']; return json.loads(content)
- except Exception:
-  return _fallback(sheet_preview_rows,module_hint)
+  content=request_model(model_id,'仅返回 JSON 字段映射对象',prompt)
+  return json.loads(content)
+ except Exception as exc:
+  result = _fallback(sheet_preview_rows,module_hint)
+  result['validation_warnings'].append(str(exc))
+  return result
 
 def preview_workbook(path:Path):
  from openpyxl import load_workbook
