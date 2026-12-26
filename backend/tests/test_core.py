@@ -11,7 +11,8 @@ def test_ingest_staging_approve(tmp_path, monkeypatch):
  import json, subprocess, sys
  monkeypatch.chdir(tmp_path); (tmp_path/'data/staging').mkdir(parents=True); (tmp_path/'data/projects').mkdir(); (tmp_path/'data/projects/index.json').write_text('[{"id":"p1","name":"测试项目"}]', encoding='utf-8')
  f=tmp_path/'receipt.pdf'; f.write_bytes(b'pdf')
- env={**__import__('os').environ,'PYTHONPATH':'/Users/mason/Mason/work-studio/backend'}
+ backend_dir=Path(__file__).resolve().parents[1]
+ env={**__import__('os').environ,'PYTHONPATH':str(backend_dir)}
  out=subprocess.check_output([sys.executable,'-m','cli.ingest','--project','p1','--module','materials','--supplier','供应商A','--file',str(f),'--payload-json','{"amount":"12.30"}'],env=env,text=True)
  item=json.loads(out)['pending_review']; assert item['status']=='pending'
  from fastapi.testclient import TestClient

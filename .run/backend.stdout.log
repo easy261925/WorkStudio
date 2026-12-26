@@ -1,0 +1,28 @@
+INFO:     127.0.0.1:3216 - "GET /docs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40057 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51380 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50790 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53716 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53716 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53716 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:28557 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:9921 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+ INFO:     127.0.0.1:8042 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8042 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53032 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8906 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:27036 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:23759 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6545 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6231 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6545 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6231 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6545 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:29485 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:17548 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:25312 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:17548 - "GET /api/staging HTTP/1.1" 200 OK
+INFO:     127.0.0.1:25312 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:25312 - "GET /api/system/version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:25312 - "POST /api/system/update HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:25312 - "POST /api/system/update HTTP/1.1" 400 Bad Request

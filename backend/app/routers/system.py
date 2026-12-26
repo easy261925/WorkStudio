@@ -23,7 +23,15 @@ def version():
 @router.post('/system/update')
 def update():
     status=run(['git','status','--porcelain'])
-    if status.stdout.strip(): raise HTTPException(400,'检测到本地代码有未提交修改，为防止覆盖请先处理后再更新')
+    changed=[]
+    for line in status.stdout.splitlines():
+        path=line[3:].strip().strip('"')
+        if path and not path.replace('\\','/').startswith('.run/'):
+            changed.append(path)
+    if changed:
+        preview='、'.join(changed[:8])
+        suffix='等' if len(changed)>8 else ''
+        raise HTTPException(400,f'检测到本地代码有未提交修改：{preview}{suffix}。请先提交或暂存后再更新')
     result=run(['git','pull','--ff-only'])
     if result.returncode!=0: raise HTTPException(500, f'更新失败：{(result.stderr or result.stdout).strip()}')
     return {'ok':True,'updated_version':local_version(),'output':result.stdout,'need_restart':True}

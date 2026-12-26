@@ -3,8 +3,11 @@
 > vite
 
 
-  VITE v8.4.6  ready in 359 ms
+  VITE v8.4.6  ready in 870 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: use --host to expose
   ➜  press h + enter to show help
+15:06:11 [vite] (client) hmr update /src/main.tsx, /src/components/UploadIngestModal.tsx, /src/components/LayoutHeader.tsx, /src/components/AuditLogDrawer.tsx, /src/pages/LaborPage.tsx, /src/components/ReviewDrawer.tsx, /src/components/WorkerMonthlyDetailModal.tsx
+15:06:11 [vite] (client) hmr invalidate /src/main.tsx No exports
+15:06:11 [vite] (client) page reload src/main.tsx

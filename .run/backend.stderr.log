@@ -1,6 +1,15 @@
 INFO:     Will watch for changes in these directories: ['D:\\WorkStudio\\WorkStudio\\backend']
 INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
-INFO:     Started reloader process [43124] using WatchFiles
-INFO:     Started server process [47544]
+INFO:     Started reloader process [35928] using WatchFiles
+INFO:     Started server process [32632]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+WARNING:  WatchFiles detected changes in 'app\routers\system.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for background tasks to complete. (CTRL+C to force quit)
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [32632]
+INFO:     Started server process [41824]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
