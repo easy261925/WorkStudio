@@ -3,9 +3,10 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Literal, Optional
 from uuid import uuid4
 from pathlib import Path
+from contextlib import ExitStack
 import unicodedata
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, ValidationError
 from filelock import FileLock
 from ..core import storage
 
@@ -100,14 +101,14 @@ def make_quote(model):
     q.update(id=str(uuid4()), created_at=datetime.now(timezone.utc).isoformat())
     return q
 
-def save_supplier(q):
+def save_supplier(q, update_region=False):
     path = storage.DATA_ROOT / 'suppliers.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + '.transaction.lock'):
         data = storage.read_json(path, {})
         info = data.setdefault(q['supplier'], {})
         for k in ('province', 'city', 'brand_region', 'phone', 'address', 'tax_id', 'bank_name', 'bank_account'):
-            if q.get(k): info[k] = q[k]
+            if q.get(k) or (update_region and k in ('province', 'city')): info[k] = q.get(k, '')
             else: info.setdefault(k, '')
         data[q['supplier']]['updated_at'] = q['created_at']
         storage.write_json(path, data)
@@ -116,6 +117,108 @@ def save_supplier(q):
 def suppliers():
     storage.DATA_ROOT.mkdir(parents=True, exist_ok=True)
     return [{'name': name, **info} for name, info in storage.read_json(storage.DATA_ROOT / 'suppliers.json', {}).items()]
+
+class CategoryCreate(BaseModel):
+    name: str
+
+class CategoryRename(BaseModel):
+    old_name: str
+    new_name: str
+
+def category_path():
+    storage.DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    return storage.DATA_ROOT / 'material_categories.json'
+
+def category_names(paths):
+    names = list(storage.read_json(category_path(), []) or [])
+    for path in paths:
+        for item in load(path)['items']:
+            name = item.get('category', '')
+            if name and name not in names:
+                names.append(name)
+    return names
+
+def category_paths():
+    return sorted(storage.PROJECTS_DIR.glob('*/material_limits.json'))
+
+@router.get('/material-limits/categories')
+def categories(project_id: str = ''):
+    paths = category_paths()
+    pid = storage.resolve_project_id(project_id) if project_id else ''
+    names = category_names(paths)
+    counts = {}
+    if pid:
+        for item in load(path_for(pid))['items']:
+            name = item.get('category', '')
+            counts[name] = counts.get(name, 0) + 1
+    totals = {}
+    for item_path in paths:
+        for item in load(item_path)['items']:
+            name = item.get('category', '')
+            totals[name] = totals.get(name, 0) + 1
+    return [{'name': name, 'count': counts.get(name, 0), 'total_count': totals.get(name, 0)} for name in names]
+
+@router.post('/material-limits/categories')
+def create_category(body: CategoryCreate):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, '分类名称不能为空')
+    path = category_path()
+    with FileLock(str(path) + '.transaction.lock'):
+        if name in category_names(category_paths()):
+            raise HTTPException(409, '分类已存在')
+        names = storage.read_json(path, []) or []
+        names.append(name)
+        storage.write_json(path, names)
+    return {'name': name}
+
+def change_category(old, new):
+    path = category_path()
+    with FileLock(str(path) + '.transaction.lock'):
+        paths = category_paths()
+        with ExitStack() as locks:
+            for item_path in paths:
+                locks.enter_context(FileLock(str(item_path) + '.transaction.lock'))
+            names = category_names(paths)
+            if old not in names:
+                raise HTTPException(404, '分类不存在')
+            if new and new != old and new in names:
+                raise HTTPException(409, '分类已存在')
+            if old == new:
+                return 0
+            changes, count = [], 0
+            for item_path in paths:
+                data = load(item_path)
+                affected = 0
+                for item in data['items']:
+                    if item.get('category') == old:
+                        item['category'] = new
+                        affected += 1
+                keys = [key(item) for item in data['items']]
+                if affected and len(keys) != len(set(keys)):
+                    raise HTTPException(409, '操作后存在相同物料，请先处理重复物料')
+                if affected:
+                    changes.append((item_path, data))
+                    count += affected
+            custom = storage.read_json(path, []) or []
+            custom = [new if name == old and new else name for name in custom if name != old or new]
+            if new and new not in custom:
+                custom.append(new)
+            for item_path, data in changes:
+                storage.write_json(item_path, data)
+            storage.write_json(path, custom)
+            return count
+
+@router.patch('/material-limits/categories')
+def rename_category(body: CategoryRename):
+    old, new = body.old_name.strip(), body.new_name.strip()
+    if not old or not new:
+        raise HTTPException(422, '分类名称不能为空')
+    return {'updated_count': change_category(old, new)}
+
+@router.delete('/material-limits/categories/{name}')
+def delete_category(name: str):
+    return {'updated_count': change_category(name.strip(), '')}
 
 @router.post('/projects/{project_id}/material-limits/items')
 def create(project_id: str, body: Item):
@@ -136,6 +239,44 @@ def create(project_id: str, body: Item):
             save_supplier(q)
         storage.write_json(path, data)
         return item
+
+class BatchItems(BaseModel):
+    item_ids: list[str]
+
+class BatchUpdate(BatchItems):
+    category: Optional[str] = None
+    unit: Optional[str] = None
+    labor_unit_price: Optional[str] = None
+
+@router.post('/projects/{project_id}/material-limits/items/batch-update')
+def batch_update(project_id: str, body: BatchUpdate):
+    values = {k: v.strip() for k, v in body.model_dump(exclude={'item_ids'}, exclude_none=True).items() if v.strip()}
+    if 'labor_unit_price' in values:
+        values['labor_unit_price'] = money(values['labor_unit_price'])
+    path = path_for(project_id)
+    with FileLock(str(path) + '.transaction.lock'):
+        data = load(path)
+        ids = set(body.item_ids)
+        candidates = [{**item, **values} if item['id'] in ids else item for item in data['items']]
+        keys = [key(item) for item in candidates]
+        if len(keys) != len(set(keys)):
+            raise HTTPException(409, '修改后存在相同物料，请调整修改内容')
+        count = sum(item['id'] in ids for item in data['items']) if values else 0
+        data['items'] = candidates
+        storage.write_json(path, data)
+    return {'updated_count': count}
+
+@router.post('/projects/{project_id}/material-limits/items/batch-delete')
+def batch_delete(project_id: str, body: BatchItems):
+    path = path_for(project_id)
+    with FileLock(str(path) + '.transaction.lock'):
+        data = load(path)
+        ids = set(body.item_ids)
+        remaining = [item for item in data['items'] if item['id'] not in ids]
+        count = len(data['items']) - len(remaining)
+        data['items'] = remaining
+        storage.write_json(path, data)
+    return {'deleted_count': count}
 
 @router.patch('/projects/{project_id}/material-limits/items/{item_id}')
 def edit(project_id: str, item_id: str, body: ItemPatch):
@@ -175,6 +316,39 @@ def append_quote(project_id: str, item_id: str, body: Quote):
         save_supplier(q)
         storage.write_json(path, data)
         return q
+
+class QuotePatch(BaseModel):
+    supplier: Optional[str] = None
+    province: Optional[str] = None
+    city: Optional[str] = None
+    brand_region: Optional[str] = None
+    price: Optional[str] = None
+    is_tax_included: Optional[bool] = None
+    tax_rate: Optional[str] = None
+    lead_time: Optional[str] = None
+    inquirer: Optional[str] = None
+    inquired_at: Optional[date] = None
+    remark: Optional[str] = None
+
+@router.patch('/projects/{project_id}/material-limits/items/{item_id}/quotes/{quote_id}')
+def edit_quote(project_id: str, item_id: str, quote_id: str, body: QuotePatch):
+    path = path_for(project_id)
+    with FileLock(str(path) + '.transaction.lock'):
+        data = load(path)
+        item = find(data, item_id)
+        original = next((q for q in item.get('quotes', []) if q['id'] == quote_id), None)
+        if original is None:
+            raise HTTPException(404, '报价记录不存在')
+        try:
+            model = Quote(**{**original, **body.model_dump(exclude_none=True)})
+        except ValidationError:
+            raise HTTPException(422, '报价信息无效')
+        calculated = make_quote(model)
+        calculated.update(id=original['id'], created_at=original['created_at'], source_file=original.get('source_file', ''), sha256=original.get('sha256', ''), updated_at=datetime.now(timezone.utc).isoformat())
+        original.update(calculated)
+        save_supplier(original, update_region=True)
+        storage.write_json(path, data)
+        return original
 
 @router.delete('/projects/{project_id}/material-limits/items/{item_id}/quotes/{quote_id}')
 def delete_quote(project_id: str, item_id: str, quote_id: str):

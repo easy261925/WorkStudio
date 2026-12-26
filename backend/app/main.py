@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from .core.storage import read_json, write_json, DATA_ROOT, PROJECTS_DIR, STAGING_FILE
-from .routers import projects, staging, materials, labor, quotes, changes, files, ingest, audit, system, material_limits
+from .routers import projects, staging, materials, labor, quotes, changes, files, ingest, audit, system, material_limits, vault
 from .parsers.vision_parser import available_models
 
 @asynccontextmanager
@@ -35,3 +35,5 @@ def models(): return available_models()
 app.include_router(projects.router, prefix='/api'); app.include_router(staging.router, prefix='/api'); app.include_router(materials.router, prefix='/api'); app.include_router(labor.router, prefix='/api'); app.include_router(quotes.router, prefix='/api'); app.include_router(changes.router, prefix='/api'); app.include_router(files.router, prefix='/api')
 
 app.include_router(material_limits.router, prefix='/api')
+
+app.include_router(vault.router, prefix='/api')

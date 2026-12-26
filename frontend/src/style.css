@@ -22,7 +22,15 @@
 .material-meta { color: #737373; font-size: 12px; }
 .material-converted { padding: 8px 12px; margin-bottom: 12px; background: #f6ffed; color: #237804; font-weight: 600; }
 .material-limits-page .ant-table-cell { white-space: nowrap; }
-.quote-first { background: #237804; color: white; border-radius: 4px; padding: 5px 8px; }
-.quote-first .material-meta, .quote-first .ant-btn-link { color: white; }
-.quote-top { background: #f6ffed; border-radius: 4px; padding: 5px 8px; }
+.material-main-table .ant-table-tbody > tr > td { padding: 6px 10px !important; }
+.material-main-table .ant-table-thead > tr > th { padding: 6px 10px !important; }
+.material-quote { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-height: 28px; padding: 0 8px; border-radius: 4px; white-space: nowrap; }
+.quote-first { background: #f6ffed; color: #135200; font-weight: 600; }
+.quote-top { background: #fcffe6; color: #389e0d; }
+.material-price { border: 0; padding: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.material-price:hover { text-decoration: underline; }
+.material-min-price { color: #135200; font-weight: 600; }
+.material-rank { font-size: 11px; color: #389e0d; }
+.material-history-count { color: #8c8c8c; font-size: 12px; font-weight: 400; }
+.material-actions .ant-btn { padding-inline: 2px; height: 28px; }
 @media(max-width:900px) { .material-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }

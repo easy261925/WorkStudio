@@ -145,6 +145,8 @@ def test_import_excel_review_approve_and_repeat(isolate_data, monkeypatch):
     assert pending['id'] not in [x['id'] for x in c.get('/api/staging').json()]
     logs = storage.read_json(storage.PROJECTS_DIR / 'p' / 'audit_logs.json')
     assert logs[0]['status'] == 'approved' and logs[0]['record_count'] == 2
+    assert logs[0]['original_filename'] == '询价.xlsx'
+    assert logs[0]['source_file'] == Path(pending['vault_path']).name
     model_result['inquired_at'] = '2026-07-01'
     second = c.post('/api/projects/p/material-limits/ingest', files={'file': ('询价.xlsx', raw)}, data={'inquirer': '李四'}).json()
     assert c.post('/api/staging/' + second['id'] + '/approve', json={'payload': second['payload']}).status_code == 200
@@ -279,3 +281,62 @@ def test_free_model_default_and_blank_fallback(isolate_data):
     payload=clean({'items':[],'supplier':'','is_tax_included':False,'tax_rate':'0'}, {'supplier':'预填公司'}, warnings)
     assert payload['supplier']=='预填公司' and payload['inquired_at']==''
     assert payload['is_tax_included'] is False and payload['tax_rate']=='0'
+
+
+def test_batch_update_and_delete(isolate_data):
+    c = client()
+    first = create(c)
+    second = c.post('/api/projects/p/material-limits/items', json={'name': '阀门', 'unit': '台', 'labor_unit_price': '5'}).json()
+    endpoint = '/api/projects/p/material-limits/items/'
+    ids = [first['id'], second['id']]
+    assert c.post(endpoint + 'batch-update', json={'item_ids': ids, 'labor_unit_price': 'NaN'}).status_code == 422
+    assert c.post(endpoint + 'batch-update', json={'item_ids': ids, 'labor_unit_price': '-1'}).status_code == 422
+    result = c.post(endpoint + 'batch-update', json={'item_ids': ids, 'category': '统一分类', 'unit': '', 'labor_unit_price': '0.105'})
+    assert result.status_code == 200 and result.json()['updated_count'] == 2
+    rows = summary(c)['rows']
+    assert all(r['category'] == '统一分类' and r['labor_unit_price'] == '0.11' for r in rows)
+    assert {r['unit'] for r in rows} == {'米', '台'}
+    result = c.post(endpoint + 'batch-delete', json={'item_ids': [first['id'], 'missing']})
+    assert result.status_code == 200 and result.json()['deleted_count'] == 1
+    assert [r['id'] for r in summary(c)['rows']] == [second['id']]
+
+
+def test_category_crud_cascades_across_projects(isolate_data):
+    c = client()
+    first = create(c)
+    create(c, pid='q')
+    url = '/api/material-limits/categories'
+    assert c.post(url, json={'name': ' 阀门 '}).status_code == 200
+    assert c.post(url, json={'name': '管材'}).status_code == 409
+    listed = c.get(url, params={'project_id': 'p'}).json()
+    assert next(x for x in listed if x['name'] == '管材')['count'] == 1
+    result = c.patch(url, json={'old_name': '管材', 'new_name': '新管材'})
+    assert result.status_code == 200 and result.json()['updated_count'] == 2
+    assert summary(c)['rows'][0]['category'] == '新管材'
+    assert summary(c, pid='q')['rows'][0]['category'] == '新管材'
+    result = c.delete(url + '/新管材')
+    assert result.status_code == 200 and result.json()['updated_count'] == 2
+    assert summary(c)['rows'][0]['id'] == first['id']
+    assert summary(c)['rows'][0]['category'] == ''
+    assert summary(c, pid='q')['rows'][0]['category'] == ''
+    assert c.delete(url + '/新管材').status_code == 404
+
+
+def test_edit_quote_recalculates_and_preserves_provenance(isolate_data):
+    c = client()
+    item = create(c, price='100.005', source_file='vault/source.xlsx', sha256='abc')
+    create(c, supplier='乙公司', price='105')
+    original = item['quotes'][0]
+    url = f"/api/projects/p/material-limits/items/{item['id']}/quotes/{original['id']}"
+    result = c.patch(url, json={'price': '100.005', 'tax_rate': '9', 'is_tax_included': False, 'lead_time': '7天', 'province': '山东省'})
+    assert result.status_code == 200, result.text
+    quote = result.json()
+    assert quote['tax_included_price'] == '109.01'
+    assert quote['id'] == original['id'] and quote['created_at'] == original['created_at']
+    assert quote['source_file'] == 'vault/source.xlsx' and quote['sha256'] == 'abc'
+    assert quote['lead_time'] == '7天' and quote['updated_at']
+    row = summary(c)['rows'][0]
+    assert row['min_supplier'] == '乙公司' and row['min_price'] == '105'
+    assert row['supplier_quotes'][1]['supplier'] == '甲公司'
+    assert next(x for x in c.get('/api/material-limits/suppliers').json() if x['name']=='甲公司')['province'] == '山东省'
+    assert c.patch(url, json={'price': 'NaN'}).status_code == 422

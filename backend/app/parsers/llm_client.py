@@ -58,18 +58,21 @@ def request_model(model_id, prompt, text, images=()):
     provider, _, model = model_id.partition(':')
     try:
         if provider == 'local':
-            user = {'role': 'user', 'content': text}
+            is_qwen3 = 'qwen3' in model.lower()
+            user = {'role': 'user', 'content': text + '\n/no_think' if is_qwen3 else text}
             if images:
                 user['images'] = [base64.b64encode(data).decode('ascii') for _, data in images]
-            body = {'model': model, 'stream': False, 'format': 'json', 'messages': [{'role': 'system', 'content': prompt}, user]}
-            if 'qwen3' in model.lower():
+            body = {'model': model, 'stream': False, 'options': {'temperature': 0.1, 'num_ctx': 8192, 'num_predict': 4096}, 'messages': [{'role': 'system', 'content': prompt}, user]}
+            if is_qwen3:
                 body['think'] = False
+            else:
+                body['format'] = 'json'
             response = httpx.post(ollama_root() + '/api/chat', json=body, timeout=TIMEOUT)
             response.raise_for_status()
             data = response.json()
             if data.get('error'):
                 raise ValueError(brief(data['error']))
-            content = data['message']['content']
+            content = data.get('message', {}).get('content', '')
         elif provider == 'cloud':
             token = os.getenv('WORKSTUDIO_LLM_API_KEY', '')
             if not token:
@@ -81,8 +84,16 @@ def request_model(model_id, prompt, text, images=()):
             content = response.json()['choices'][0]['message']['content']
         else:
             raise ValueError('未知模型提供方')
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError('模型返回空正文，可能仍在思考或输出被截断')
-        return strip_thinking(content)
+        content = strip_thinking(content) if isinstance(content, str) else ''
+        if not content:
+            detail = ''
+            if provider == 'local':
+                reason = data.get('done_reason', '未知')
+                count = data.get('eval_count', '未知')
+                detail = f'（done_reason={brief(reason)}，eval_count={brief(count)}）'
+                if reason == 'length':
+                    detail += '，输出超长被截断'
+            raise ValueError(f'模型返回空正文{detail}')
+        return content
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
         raise ValueError(diagnostic(exc, model_id)) from exc

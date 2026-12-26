@@ -5,6 +5,10 @@ from app.parsers.excel_parser import parse
 from app.main import app
 
 def test_excel_multisheet_and_mismatch(tmp_path, monkeypatch):
+ from app.parsers import llm_client
+ def unavailable(*args, **kwargs):
+  raise ValueError('测试环境未启用模型')
+ monkeypatch.setattr(llm_client, 'request_model', unavailable)
  monkeypatch.chdir(tmp_path); (tmp_path/'data/projects').mkdir(parents=True); (tmp_path/'data/staging').mkdir(); (tmp_path/'data/projects/index.json').write_text('[{"id":"p1","name":"沈阳轩兴四路项目"}]',encoding='utf-8')
  f=tmp_path/'x.xlsx'; wb=Workbook(); ws=wb.active; ws.title='材料清单'; ws.append(['供应商','名称','数量','单价','金额']); ws.append(['甲公司','水泥',2,3,'5.00']); ws.merge_cells('A3:A4'); ws['A3']='乙公司'; ws.append(['','砂',1,2,'2.00']); ws2=wb.create_sheet('工资表'); ws2.append(['姓名','应发']); ws2.append(['张三','100.00']); wb.save(f)
  r=parse(f); assert len(r.extracted_records)==4; assert 'amount' in r.uncertain_fields; assert any(a['sheet']=='工资表' for a in r.source_anchors); assert r.extracted_records[2]['supplier']=='乙公司'
