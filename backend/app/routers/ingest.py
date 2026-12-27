@@ -13,9 +13,13 @@ router=APIRouter()
 async def upload(file: UploadFile=File(...), project: str=Form(...), module: Optional[str]=Form(None), supplier: Optional[str]=Form(None), note: Optional[str]=Form(None), model: Optional[str]=Form(None)):
     try: proj=resolve_project(project)
     except ProjectResolutionError as e: raise HTTPException(400, detail={'message':str(e),'options':e.options})
+    if not model:
+        from ..parsers.vision_parser import default_model_id
+        try: model=default_model_id()
+        except ValueError: model=''
     tmp=DATA_ROOT / 'staging'; tmp.mkdir(parents=True,exist_ok=True); tmp=tmp/f'upload_{uuid.uuid4().hex}_{Path(file.filename or "file").name}'; tmp.write_bytes(await file.read())
     archived=Vault().archive(tmp,proj['id'],supplier or '未指定'); result=validate(parse_file(tmp, 'labor' if module=='labor' else model),proj,supplier)
-    item={'id':uuid.uuid4().hex,'project_id':proj['id'],'module':module or result.module,'supplier':supplier or '未指定','source_path':tmp.as_posix(),**archived,'payload':{'records':result.extracted_records,'note':note or ''},'confidence':result.confidence,'uncertain_fields':result.uncertain_fields,'validation_warnings':result.validation_warnings,'source_anchors':result.source_anchors,'status':'pending','parsed_by_model':model or ('local:'+__import__('os').getenv('WORKSTUDIO_LOCAL_LLM_MODEL','qwen3-vl:8b').split(',')[0].strip())}
+    item={'id':uuid.uuid4().hex,'project_id':proj['id'],'module':module or result.module,'supplier':supplier or '未指定','source_path':tmp.as_posix(),**archived,'payload':{'records':result.extracted_records,'note':note or ''},'confidence':result.confidence,'uncertain_fields':result.uncertain_fields,'validation_warnings':result.validation_warnings,'source_anchors':result.source_anchors,'status':'pending','parsed_by_model':model or ''}
     p=STAGING_FILE
     with FileLock(str(p)+'.transaction.lock'):
         rows=read_json(p,[]) or []; rows.append(item); write_json(p,rows)

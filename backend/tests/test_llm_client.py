@@ -61,7 +61,7 @@ def test_dynamic_models_and_offline(monkeypatch):
     monkeypatch.setattr(httpx,'get',get)
     models=vision.available_models()
     assert [m['model_id'] for m in models]==['local:actual:latest','cloud:gemini']
-    assert models[0]['is_default']
+    assert not models[0]['is_default'] and models[1]['is_default']
     monkeypatch.setattr(httpx,'get',lambda *a,**k: (_ for _ in ()).throw(httpx.ConnectError('offline')))
     assert [m['model_id'] for m in vision.available_models()]==['cloud:gemini']
     monkeypatch.delenv('WORKSTUDIO_LLM_API_KEY')

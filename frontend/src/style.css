@@ -22,15 +22,33 @@
 .material-meta { color: #737373; font-size: 12px; }
 .material-converted { padding: 8px 12px; margin-bottom: 12px; background: #f6ffed; color: #237804; font-weight: 600; }
 .material-limits-page .ant-table-cell { white-space: nowrap; }
-.material-main-table .ant-table-tbody > tr > td { padding: 6px 10px !important; }
-.material-main-table .ant-table-thead > tr > th { padding: 6px 10px !important; }
+.material-main-table .ant-table-tbody > tr > td { padding: 6px 12px !important; }
+.material-main-table .ant-table-thead > tr > th { padding: 6px 12px !important; }
+.material-ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .material-quote { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-height: 28px; padding: 0 8px; border-radius: 4px; white-space: nowrap; }
 .quote-first { background: #f6ffed; color: #135200; font-weight: 600; }
 .quote-top { background: #fcffe6; color: #389e0d; }
+.quote-increased { background: #fff1f0; color: #cf1322; font-weight: 600; }
 .material-price { border: 0; padding: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .material-price:hover { text-decoration: underline; }
 .material-min-price { color: #135200; font-weight: 600; }
 .material-rank { font-size: 11px; color: #389e0d; }
 .material-history-count { color: #8c8c8c; font-size: 12px; font-weight: 400; }
 .material-actions .ant-btn { padding-inline: 2px; height: 28px; }
+.application-upload { height: 90px; display: flex; align-items: center; gap: 12px; }
+.application-upload > .ant-upload-wrapper { flex: 1; min-width: 0; height: 90px; }
+.application-upload .ant-upload-drag { height: 90px; }
+.application-upload .ant-upload-btn { padding: 12px !important; }
 @media(max-width:900px) { .material-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.material-monthly-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px; margin-bottom:12px; background:#f7f9fc; border:1px solid #edf0f5; border-radius:6px; }
+.material-monthly-label { color:#4c5969; font-weight:500; }
+.material-monthly-hint { color:#7b8794; font-size:12px; }
+.material-monthly-table .ant-tag { margin-inline-end:0; min-width:54px; text-align:center; font-variant-numeric:tabular-nums; }
+
+.material-query-summary > td { background: #fafafa !important; border-top: 1px solid #d9d9d9 !important; }
+
+.material-query-summary > td, .material-query-summary strong { font-size: 13px; font-weight: 600; color: inherit; }
+
+.vault-preview-table { border-collapse: collapse; min-width: 100%; font-size: 13px; background: white; }
+.vault-preview-table td { border: 1px solid #d9d9d9; padding: 6px 10px; min-width: 70px; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app.core import storage
@@ -21,6 +22,37 @@ def summary(c, pid='p', **params):
     response = c.get(f'/api/projects/{pid}/material-limits/summary', params=params)
     assert response.status_code == 200, response.text
     return response.json()
+
+def test_categories_registered_on_create_edit_and_batch(isolate_data):
+    c = client()
+    base = '/api/projects/p/material-limits/items'
+    first = c.post(base, json={'name': '线管', 'category': '  PVC穿线管  '})
+    assert first.status_code == 200, first.text
+    assert first.json()['category'] == 'PVC穿线管'
+    second = c.post(base, json={'name': '弯头', 'category': 'PVC穿线管'})
+    assert second.status_code == 200
+    item_id = first.json()['id']
+    assert c.patch(f'{base}/{item_id}', json={'category': ' 编辑分类 '}).status_code == 200
+    assert c.post(base + '/batch-update', json={'item_ids': [item_id], 'category': ' 批量分类 '}).status_code == 200
+    assert c.post(base + '/batch-update', json={'item_ids': ['missing'], 'category': '未使用分类'}).status_code == 200
+    registered = storage.read_json(isolate_data['DATA_ROOT'] / 'material_categories.json')
+    assert registered == ['PVC穿线管', '编辑分类', '批量分类']
+    assert [x['name'] for x in c.get('/api/material-limits/categories').json()] == registered
+
+def test_categories_registered_when_import_approved(isolate_data):
+    c = client()
+    pending = {'id': 'review-category', 'project_id': 'p', 'module': 'material_limits',
+               'vault_path': 'vault/example.xlsx', 'sha256': 'example'}
+    storage.write_json(isolate_data['STAGING_FILE'], [pending])
+    payload = {'supplier': '供应商', 'inquired_at': '2026-06-01', 'items': [
+        {'name': '线管', 'category': ' PVC穿线管 ', 'price': '10'},
+        {'name': '弯头', 'category': 'PVC穿线管', 'price': '2'},
+        {'name': '接头', 'category': ' ', 'price': '1'},
+    ]}
+    response = c.post('/api/staging/review-category/approve', json={'payload': payload})
+    assert response.status_code == 200, response.text
+    assert storage.read_json(isolate_data['DATA_ROOT'] / 'material_categories.json') == ['PVC穿线管']
+    assert [x['name'] for x in c.get('/api/material-limits/categories').json()] == ['PVC穿线管']
 
 
 def test_tax_decimal_and_supplier_archive(isolate_data):
@@ -49,7 +81,7 @@ def test_latest_lowest_top_n_and_delete(isolate_data):
     newest = result.json()
     create(c, supplier='乙公司', price='90')
     create(c, supplier='丙公司', price='110')
-    latest = summary(c, top_n=2)['rows'][0]
+    latest = summary(c, top_n=2, compare_mode='latest')['rows'][0]
     assert latest['min_price'] == '90'
     assert [q['supplier'] for q in latest['top_suppliers']] == ['乙公司', '丙公司']
     assert [q['rank'] for q in latest['top_suppliers']] == [1, 2]
@@ -62,6 +94,106 @@ def test_latest_lowest_top_n_and_delete(isolate_data):
     assert summary(c, compare_mode='lowest')['rows'][0]['min_price'] == '90'
     assert c.delete(f"/api/projects/p/material-limits/items/{item['id']}/quotes/{newest['id']}").status_code == 200
     assert summary(c)['kpi']['total_quotes'] == 2
+
+def test_supplier_history_price_increase_and_latest_tie_break(isolate_data):
+    c = client()
+    url = '/api/projects/p/material-limits/items'
+    item = c.post(url, json={'name': '线管', 'quote': {'supplier': '公司A', 'price': '2.00', 'inquired_at': '2026-01-01'}}).json()
+    quote_url = f"{url}/{item['id']}/quotes"
+    second = c.post(quote_url, json={'supplier': '公司A', 'price': '2.50', 'inquired_at': '2026-02-01'}).json()
+    comparison = summary(c)['rows'][0]['supplier_quotes'][0]
+    assert comparison['min_quote']['tax_included_price'] == '2.00'
+    assert comparison['latest_quote']['id'] == second['id']
+    assert comparison['latest_quote']['tax_included_price'] == '2.50'
+    assert comparison['is_price_increased'] is True and comparison['price_diff'] == '0.50'
+    assert comparison['active_quote']['id'] == comparison['min_quote']['id']
+    assert summary(c, compare_mode='latest')['rows'][0]['supplier_quotes'][0]['active_quote']['id'] == second['id']
+    same = c.post(quote_url, json={'supplier': '公司A', 'price': '2.00', 'inquired_at': '2026-03-01'}).json()
+    comparison = summary(c)['rows'][0]['supplier_quotes'][0]
+    assert comparison['min_quote']['id'] == same['id']
+    assert comparison['latest_quote']['id'] == same['id']
+    assert comparison['is_price_increased'] is False and comparison['price_diff'] == ''
+    lower = c.post(quote_url, json={'supplier': '公司A', 'price': '1.995', 'inquired_at': '2026-03-01'}).json()
+    comparison = summary(c)['rows'][0]['supplier_quotes'][0]
+    assert comparison['latest_quote']['id'] == lower['id']
+    assert comparison['min_quote']['id'] == lower['id']
+    assert comparison['is_price_increased'] is False
+    c.post(quote_url, json={'supplier': '公司A', 'price': '2.00', 'inquired_at': '2026-04-01'})
+    comparison = summary(c)['rows'][0]['supplier_quotes'][0]
+    assert comparison['price_diff'] == '0.005'
+
+def test_export_full_project_excel_and_audit_archive(isolate_data):
+    from datetime import date
+    from hashlib import sha256
+    from io import BytesIO
+    from openpyxl import load_workbook
+    c = client()
+    storage.write_json(storage.PROJECTS_DIR / 'index.json', [{'id': 'p', 'name': '测试/项目'}, {'id': 'q', 'name': '其他项目'}])
+    first = create(c, supplier='甲公司', price='2.00')
+    c.post(f"/api/projects/p/material-limits/items/{first['id']}/quotes", json={
+        'supplier': '甲公司', 'price': '2.50', 'inquired_at': '2026-07-01'})
+    c.post(f"/api/projects/p/material-limits/items/{first['id']}/quotes", json={
+        'supplier': '乙公司', 'price': '3.00', 'inquired_at': '2026-07-01'})
+    c.post('/api/projects/p/material-limits/items', json={'category': '阀门', 'name': '=危险文本', 'unit': '个', 'labor_unit_price': '1.25'})
+    create(c, pid='q', supplier='其他公司')
+    response = c.post('/api/projects/p/material-limits/export?scope=all&category=不存在')
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['filename'] == f"测试_项目-材料限定表-{date.today():%Y%m%d}.xlsx"
+    assert result['item_count'] == 2
+    archive = isolate_data['VAULT_DIR'] / result['stored_filename'][:2] / result['stored_filename']
+    raw = archive.read_bytes()
+    assert result['stored_filename'].startswith(sha256(raw).hexdigest() + '_')
+    workbook = load_workbook(BytesIO(raw))
+    assert workbook.sheetnames == ['管材', '阀门']
+    sheet = workbook['管材']
+    assert sheet.auto_filter.ref is None and 'A1:I1' in sheet.merged_cells
+    assert sheet['A1'].value == '公司成本测算限定表' and sheet['A1'].fill.fgColor.rgb[-6:] == '002060'
+    assert sheet['A2'].fill.fgColor.rgb[-6:] == '0070C0' and sheet['F2'].fill.fgColor.rgb[-6:] == '2F5597'
+    assert sheet['A3'].value == '品牌/地区' and sheet['A3'].fill.fgColor.rgb[-6:] == 'D9E1F2'
+    assert [cell.value for cell in sheet[2]] == ['序号', '分项名称', '规格', '单位', '材料采购最低价', '乙公司', '甲公司', '劳务单价', '成本合价（含税）']
+    assert [sheet.cell(4, col).value for col in (1, 2, 3, 4, 6, 7, 8)] == [1, '保温管', 'DN200', '米', 3, 2, 12.34]
+    assert sheet['E4'].value == '=IF(COUNT(F4:G4)>0,MIN(F4:G4),"")'
+    assert sheet['I4'].value == '=IF(AND(E4="",H4=""),"",N(E4)+N(H4))'
+    assert all(sheet.cell(4, col).number_format == '0.00' for col in range(5, 10))
+    assert sheet['A1'].border.left.style == 'medium' and sheet['I4'].border.bottom.style == 'medium'
+    assert sheet.freeze_panes == 'A4' and sheet.page_setup.fitToWidth == 1 and sheet.page_setup.fitToHeight == 0
+    empty_quotes = workbook['阀门']
+    assert empty_quotes['B4'].value == '=危险文本' and empty_quotes['B4'].data_type == 's'
+    assert empty_quotes['E4'].value is None and empty_quotes['F4'].value == 1.25
+    assert empty_quotes['G4'].value == '=IF(AND(E4="",F4=""),"",N(E4)+N(F4))'
+    logs = storage.read_json(isolate_data['PROJECTS_DIR'] / 'p' / 'audit_logs.json')
+    entry = logs[0]
+    assert entry['action'] == 'export' and entry['module'] == 'material_limits' and entry['project_id'] == 'p'
+    assert entry['source_file'] == result['stored_filename'] and entry['original_filename'] == result['filename']
+    assert entry['summary'] == '导出材料限定表（共 2 条物料，2 家报价公司）'
+    download = c.get(result['download_url'])
+    assert download.status_code == 200 and download.content == raw
+    assert c.get(result['view_url']).status_code == 200
+
+def test_export_sheet_names_regions_and_empty_project(isolate_data):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    c = client()
+    url = '/api/projects/p/material-limits/items'
+    for category, name in [('管/材', '第一项'), ('管:材', '第二项'), ('', '第三项'), ('长' * 35, '第四项')]:
+        response = c.post(url, json={'category': category, 'name': name})
+        assert response.status_code == 200
+    first = summary(c)['rows'][0]
+    quote_url = f"{url}/{first['id']}/quotes"
+    assert c.post(quote_url, json={'supplier': '甲公司', 'price': '9', 'province': '河北省', 'city': '唐山市', 'inquired_at': '2026-01-01'}).status_code == 200
+    assert c.post(quote_url, json={'supplier': '乙公司', 'price': '10', 'brand_region': '品牌甲', 'inquired_at': '2026-01-01'}).status_code == 200
+    result = c.post('/api/projects/p/material-limits/export').json()
+    workbook = load_workbook(BytesIO(c.get(result['download_url']).content))
+    assert workbook.sheetnames == ['管_材', '管_材 (1)', '未分类', '长' * 31]
+    assert workbook['管_材']['F3'].value == '品牌甲'
+    assert workbook['管_材']['G3'].value == '河北省·唐山市'
+    assert workbook['管_材 (1)']['F2'].value == '劳务单价'
+    assert workbook['管_材 (1)']['F4'].value is None
+    empty = c.post('/api/projects/empty/material-limits/export').json()
+    empty_book = load_workbook(BytesIO(c.get(empty['download_url']).content))
+    assert empty_book.sheetnames == ['材料限定表']
+    assert empty_book.active.max_row == 3 and empty_book.active.auto_filter.ref is None
 
 
 def test_cross_project_normalization_and_region_filter(isolate_data):
@@ -276,7 +408,10 @@ def test_free_model_default_and_blank_fallback(isolate_data):
     from app.parsers.material_limit_parser import clean
     models=[{'model_id':'cloud:paid','is_available':True,'is_free':False},
             {'model_id':'local:free','is_available':True,'is_free':True}]
-    assert default_model_id(models)=='local:free'
+    assert default_model_id(models)=='cloud:paid'
+    models.append({'model_id':'cloud:glm-5.3-flash','provider':'cloud','is_available':True})
+    assert default_model_id(models)=='cloud:glm-5.3-flash'
+    with pytest.raises(ValueError): default_model_id([{'model_id':'local:free','is_available':True}])
     warnings=[]
     payload=clean({'items':[],'supplier':'','is_tax_included':False,'tax_rate':'0'}, {'supplier':'预填公司'}, warnings)
     assert payload['supplier']=='预填公司' and payload['inquired_at']==''
@@ -299,6 +434,71 @@ def test_batch_update_and_delete(isolate_data):
     result = c.post(endpoint + 'batch-delete', json={'item_ids': [first['id'], 'missing']})
     assert result.status_code == 200 and result.json()['deleted_count'] == 1
     assert [r['id'] for r in summary(c)['rows']] == [second['id']]
+
+def test_edit_conflict_confirmation_merges_quotes_and_preserves_provenance(isolate_data):
+    c = client()
+    url = '/api/projects/p/material-limits/items'
+    common = {'category': '管材', 'name': '穿线管', 'spec': 'DN20', 'unit': '米'}
+    target = c.post(url, json={**common, 'special_attr': '普通', 'labor_unit_price': '0',
+        'quote': {'supplier': '公司A', 'price': '120', 'inquired_at': '2026-06-01'}}).json()
+    source = c.post(url, json={**common, 'special_attr': '加厚',
+        'quote': {'supplier': '公司B', 'price': '100.005', 'is_tax_included': False,
+                  'tax_rate': '9', 'inquired_at': '2026-06-01',
+                  'source_file': 'vault/原稿.xlsx', 'sha256': 'hash-b'}}).json()
+    edit_url = f"{url}/{source['id']}"
+    edit = {'special_attr': '普通', 'labor_unit_price': '1.235'}
+    response = c.patch(edit_url, json=edit)
+    assert response.status_code == 409
+    assert response.json()['detail'] == {'code': 'DUPLICATE_ITEM',
+        'message': '已存在相同物料，是否将当前物料的报价合并到已有物料中？',
+        'target_item_id': target['id'], 'source_quote_count': 1}
+    assert len(summary(c)['rows']) == 2
+    response = c.patch(edit_url, json={**edit, 'merge_if_exists': True})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['merged'] is True and result['merged_quotes'] == 1
+    assert result['item']['id'] == target['id'] and result['item']['labor_unit_price'] == '1.24'
+    merged_quote = next(q for q in result['item']['quotes'] if q['supplier'] == '公司B')
+    assert merged_quote == source['quotes'][0]
+    rows = summary(c)['rows']
+    assert len(rows) == 1 and rows[0]['min_price'] == '109.01'
+    assert {q['supplier'] for q in rows[0]['quotes']} == {'公司A', '公司B'}
+
+def test_batch_update_merges_duplicate_quotes(isolate_data):
+    c = client()
+    url = '/api/projects/p/material-limits/items'
+    common = {'name': '弯头', 'category': '管材', 'spec': 'DN20', 'special_attr': '普通'}
+    first = c.post(url, json={**common, 'unit': '个',
+        'quote': {'supplier': '公司A', 'price': '8', 'inquired_at': '2026-06-01'}}).json()
+    second = c.post(url, json={**common, 'unit': '件',
+        'quote': {'supplier': '公司B', 'price': '5', 'inquired_at': '2026-06-01',
+                  'source_file': 'vault/b.xlsx', 'sha256': 'hash-b'}}).json()
+    response = c.post(url + '/batch-update', json={'item_ids': [second['id']], 'unit': '个'})
+    assert response.status_code == 200, response.text
+    assert response.json() == {'updated_count': 1, 'merged_count': 1}
+    rows = summary(c)['rows']
+    assert len(rows) == 1 and rows[0]['id'] == first['id'] and rows[0]['min_price'] == '5'
+    assert {q['supplier'] for q in rows[0]['quotes']} == {'公司A', '公司B'}
+    stored = storage.read_json(isolate_data['PROJECTS_DIR'] / 'p' / 'material_limits.json')
+    assert stored['items'][0]['quotes'][1] == second['quotes'][0]
+
+def test_merge_deduplicates_quote_ids_and_keeps_nonzero_target_labor(isolate_data):
+    c = client()
+    url = '/api/projects/p/material-limits/items'
+    target = c.post(url, json={'name': '管', 'unit': '米', 'labor_unit_price': '7',
+        'quote': {'supplier': '公司A', 'price': '8', 'inquired_at': '2026-06-01'}}).json()
+    source = c.post(url, json={'name': '管', 'unit': '件',
+        'quote': {'supplier': '公司B', 'price': '5', 'inquired_at': '2026-06-01'}}).json()
+    path = isolate_data['PROJECTS_DIR'] / 'p' / 'material_limits.json'
+    data = storage.read_json(path)
+    data['items'][1]['quotes'].append(target['quotes'][0].copy())
+    storage.write_json(path, data)
+    response = c.patch(f"{url}/{source['id']}", json={'unit': '米', 'labor_unit_price': '9', 'merge_if_exists': True})
+    assert response.status_code == 200
+    item = response.json()['item']
+    assert item['labor_unit_price'] == '7.00'
+    assert len(item['quotes']) == 2
+    assert {q['id'] for q in item['quotes']} == {target['quotes'][0]['id'], source['quotes'][0]['id']}
 
 
 def test_category_crud_cascades_across_projects(isolate_data):

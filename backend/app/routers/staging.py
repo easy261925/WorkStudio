@@ -23,6 +23,8 @@ def pending(): return read_json(P,[])
 def approve(item_id:str, req:ApprovalRequest):
  items=read_json(P,[]) or []; item=next((x for x in items if x['id']==item_id),None)
  if not item: raise HTTPException(404,'pending item not found')
+ if item.get('module') == 'drawings': raise HTTPException(400, '请在图纸与变更页面核验并确认入账')
+ if item.get('module') == 'material_summary_receipt': raise HTTPException(400, '请在电子回执核验页面确认入账')
  try:
   item['project_id']=resolve_project_id(item['project_id'])
   if item.get('module')=='material_limits':

@@ -1,18 +1,19 @@
 import MaterialLimitImportModal from '../components/MaterialLimitImportModal';
 import ReviewDrawer from '../components/ReviewDrawer';
 import AuditLogDrawer from '../components/AuditLogDrawer';
+import CategoryAutoComplete from '../components/CategoryAutoComplete';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AutoComplete, Button, Card, Cascader, Col, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Switch, Table, Tabs, Tag, Typography, Tooltip, message} from 'antd';
-import {PlusOutlined, ReloadOutlined} from '@ant-design/icons';
+import {DownloadOutlined, PlusOutlined, ReloadOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import Decimal from 'decimal.js';
-import {api} from '../api/client';
+import {api,ApiError} from '../api/client';
 import {formatNumber} from '../utils/format';
 import {vaultUrl} from '../utils/vault';
 import {chinaRegions} from '../constants/chinaRegions';
 
 type Quote = {id:string; item_id:string; project_id:string; project_name:string; supplier:string; province:string; city:string; price:string; tax_included_price:string; tax_rate:string; is_tax_included:boolean; inquirer:string; inquired_at:string; created_at:string; remark:string; brand_region:string; lead_time?:string; source_file?:string; rank?:number};
-type Material = {id:string; project_id:string; project_name:string; category:string; name:string; spec:string; special_attr:string; unit:string; labor_unit_price:string; min_price:string; min_supplier:string; total_cost_tax_included:string; quotes:Quote[]; top_suppliers:Quote[]; supplier_quotes:{supplier:string; rank:number; history_count:number; active_quote:Quote}[]};
+type Material = {id:string; project_id:string; project_name:string; category:string; name:string; spec:string; special_attr:string; unit:string; labor_unit_price:string; min_price:string; min_supplier:string; total_cost_tax_included:string; quotes:Quote[]; top_suppliers:Quote[]; supplier_quotes:{supplier:string; rank:number; history_count:number; active_quote:Quote; min_quote:Quote; latest_quote:Quote; is_price_increased:boolean; price_diff:string}[]};
 type Summary = {kpi:Record<string,any>; categories:string[]; suppliers:{name:string; province:string; city:string}[]; inquirers:string[]; rows:Material[]};
 const empty:Summary={kpi:{},categories:[],suppliers:[],inquirers:[],rows:[]};
 const fields=[['category','材料分类'],['name','分项名称'],['spec','规格'],['special_attr','特殊属性'],['unit','单位'],['labor_unit_price','劳务单价']];
@@ -22,8 +23,8 @@ const regionText=(q:{province:string;city:string})=>[q.province,q.city].filter(B
 const taxText=(q:Quote)=>q.is_tax_included?'含'+formatNumber(q.tax_rate)+'%':'不含税'+formatNumber(q.tax_rate)+'%折算';
 
 export default function MaterialLimitsPage({project,refreshKey}:{project:string;refreshKey?:number}) {
-  const [summary,setSummary]=useState<Summary>(empty),[busy,setBusy]=useState(false),[saving,setSaving]=useState(false);
-  const [scope,setScope]=useState('project'),[mode,setMode]=useState('latest'),[topN,setTopN]=useState(3),[region,setRegion]=useState<string[]>([]);
+  const [summary,setSummary]=useState<Summary>(empty),[busy,setBusy]=useState(false),[saving,setSaving]=useState(false),[exporting,setExporting]=useState(false);
+  const [scope,setScope]=useState('project'),[mode,setMode]=useState('lowest'),[topN,setTopN]=useState(3),[region,setRegion]=useState<string[]>([]);
   const [category,setCategory]=useState('all'),[search,setSearch]=useState(''),[inquirer,setInquirer]=useState<string>();
   const [catalog,setCatalog]=useState<any[]>([]),[editor,setEditor]=useState<{mode:'create'|'quote'|'edit'|'editQuote';item?:Material;quote?:Quote}>();
   const [historyKey,setHistoryKey]=useState<string>(),[historySupplier,setHistorySupplier]=useState<string>();
@@ -35,6 +36,9 @@ export default function MaterialLimitsPage({project,refreshKey}:{project:string;
   const [batchValues,setBatchValues]=useState<Record<string,string[]>>({});
   const batchInitial=useRef<Record<string,string>>({});
   const [form]=Form.useForm(); const request=useRef(0);
+  const tableContainer=useRef<HTMLDivElement>(null);
+  const [containerWidth,setContainerWidth]=useState(0);
+  useEffect(()=>{const element=tableContainer.current;if(!element)return;const observer=new ResizeObserver(entries=>setContainerWidth(entries[0].contentRect.width));observer.observe(element);return()=>observer.disconnect()},[]);
   const quotePrice=Form.useWatch('price',form),taxRate=Form.useWatch('tax_rate',form),included=Form.useWatch('is_tax_included',form);
   const base=(pid:string)=>'/projects/'+encodeURIComponent(pid)+'/material-limits';
   async function load(notify=false){
@@ -69,12 +73,30 @@ export default function MaterialLimitsPage({project,refreshKey}:{project:string;
     }catch{}finally{setSaving(false)}
   }
   async function afterMutation(){await load();await Promise.all([api<any[]>('/material-limits/suppliers').then(setCatalog),loadOptions()]);}
+  async function exportExcel(){
+    setExporting(true);
+    try{const result=await api<{filename:string;stored_filename:string}>(base(project)+'/export',{method:'POST'});
+      const link=document.createElement('a');link.href=vaultUrl(result.stored_filename,'download');link.download=result.filename;document.body.appendChild(link);link.click();link.remove();
+      message.success(`已导出 ${result.filename}，可在导入导出记录中随时重新下载`);
+    }catch{}finally{setExporting(false)}
+  }
   async function save(){
     let values:any;try{values=await form.validateFields()}catch{return} if(!editor)return;
     setSaving(true);
     try{const item=Object.fromEntries(fields.map(([k])=>[k,String(values[k]??'')]));item.labor_unit_price=String(values.labor_unit_price||'0.00');
       const quote={supplier:values.supplier,province:values.region?.[0]||'',city:values.region?.[1]||'',brand_region:values.brand_region||'',lead_time:values.lead_time||'',price:String(values.price),tax_rate:String(values.tax_rate??13),is_tax_included:values.is_tax_included,inquirer:values.inquirer||'',inquired_at:values.inquired_at?.format('YYYY-MM-DD'),remark:values.remark||''};
-      if(editor.mode==='edit')await api(base(editor.item!.project_id)+'/items/'+editor.item!.id,json('PATCH',item));
+      if(editor.mode==='edit'){
+        const url=base(editor.item!.project_id)+'/items/'+editor.item!.id;
+        try{await api(url,json('PATCH',item),{silentError:e=>e.status===409&&typeof e.detail==='object'&&e.detail!==null&&'code' in e.detail&&e.detail.code==='DUPLICATE_ITEM'});}
+        catch(e){
+          if(e instanceof ApiError&&e.status===409&&typeof e.detail==='object'&&e.detail!==null&&'code' in e.detail&&e.detail.code==='DUPLICATE_ITEM'){
+            const detail=e.detail as {code:unknown;source_quote_count?:number};
+            Modal.confirm({centered:true,zIndex:1100,title:'发现相同物料，是否合并报价？',content:`系统中已存在完全相同的物料。确认合并后，将把当前物料的 ${detail.source_quote_count} 条报价合并到已有物料中进行横向比价，并自动移除重复行。`,okText:'确认合并',cancelText:'取消',onOk:async()=>{await api(url,json('PATCH',{...item,merge_if_exists:true}));setEditor(undefined);message.success('已合并到相同物料，可横向对比价格');await afterMutation()}});
+            return;
+          }
+          throw e;
+        }
+      }
       else if(editor.mode==='editQuote')await api(base(editor.quote!.project_id)+'/items/'+editor.quote!.item_id+'/quotes/'+editor.quote!.id,json('PATCH',quote));
       else if(editor.mode==='quote')await api(base(editor.item!.project_id)+'/items/'+editor.item!.id+'/quotes',json('POST',quote));
       else await api(base(project)+'/items',json('POST',{...item,...(values.supplier?{quote}:{})}));
@@ -91,35 +113,41 @@ export default function MaterialLimitsPage({project,refreshKey}:{project:string;
     const groups=new Map<string,string[]>();
     rows.filter(r=>selected.includes(r.project_id+':'+r.id)).forEach(r=>groups.set(r.project_id,[...(groups.get(r.project_id)||[]),r.id]));
     setSaving(true);
-    try{for(const [pid,item_ids] of groups)await api(base(pid)+'/items/'+action,json('POST',{item_ids,...changes}));
-      message.success(action==='batch-update'?'批量修改成功':'批量删除成功');setSelected([]);setBatchOpen(false);batchForm.resetFields();
+    try{let mergedCount=0;for(const [pid,item_ids] of groups){const result=await api<{merged_count?:number}>(base(pid)+'/items/'+action,json('POST',{item_ids,...changes}));mergedCount+=result.merged_count||0;}
+      message.success(action==='batch-update'?(mergedCount?`批量修改成功，并自动合并了 ${mergedCount} 条重复物料的报价`:'批量修改成功'):'批量删除成功');setSelected([]);setBatchOpen(false);batchForm.resetFields();
     }catch{}finally{await Promise.all([load(),loadOptions()]).catch(()=>{});setSaving(false)}
   }
   function openHistory(item:Material,supplier?:string){setHistoryKey(item.project_id+':'+item.id);setHistorySupplier(supplier)}
+  const baseWidth=40+50+120+90+90+120+54+130+summary.suppliers.length*130+90+140+140;
+  const tableWidth=Math.max(baseWidth,Math.floor(containerWidth));
+  const scale=tableWidth/baseWidth;
+  const colWidth=(base:number)=>base*scale;
+  const ellipsisText=(value:string)=><Tooltip title={value||undefined} placement="topLeft"><span className="material-ellipsis">{value||'—'}</span></Tooltip>;
   const columns:any[]=[
-    {title:'序号',key:'index',fixed:'left',width:60,align:'center',render:(_:any,__:any,i:number)=>i+1},
-    {title:'分项名称',dataIndex:'name',fixed:'left',width:180,render:(v:string)=><strong style={{fontWeight:600}}>{v}</strong>},
-    ...[['spec','规格'],['special_attr','特殊属性'],['unit','单位']].map(([dataIndex,title])=>({title,dataIndex,width:dataIndex==='spec'?190:dataIndex==='special_attr'?160:80,align:dataIndex==='unit'?'center':'left',render:(v:string)=>dataIndex==='spec'&&v?<Tag color="blue">{v}</Tag>:v||'—'})),
-    {title:'材料采购最低价',key:'min',width:170,align:'right',className:'num-cell',render:(_:any,r:Material)=>r.min_price===''?'—':<Tooltip title={<div><div>最低价公司：{r.min_supplier}</div>{r.top_suppliers.map(q=><div key={q.id}>第 {q.rank} 名：{q.supplier} · ¥ {formatNumber(q.tax_included_price)}</div>)}</div>}><button type="button" className="material-price material-min-price" onClick={()=>openHistory(r)}>¥ {formatNumber(r.min_price)}</button></Tooltip>},
-    ...summary.suppliers.map(s=>({title:<div><Tooltip title={(()=>{const info=catalog.find(x=>x.name===s.name);return info?<div>联系电话：{info.phone||'—'}<br/>详细地址：{info.address||'—'}</div>:'暂无联系方式'})()}>{s.name}</Tooltip><div><Tag>{regionText(s)}</Tag></div></div>,key:s.name,width:190,align:'right',className:'num-cell',render:(_:any,r:Material)=>{const c=r.supplier_quotes.find(x=>x.supplier===s.name);if(!c)return '—';const q=c.active_quote;return <Tooltip title={<div><div>原始价：¥ {formatNumber(q.price)}</div><div>税务：{taxText(q)}</div><div>询价人：{q.inquirer||'—'}</div><div>询价日期：{q.inquired_at||'—'}</div><div>货期：{q.lead_time||'—'}</div><div>所属项目：{q.project_name||'—'}</div></div>}><div className={'material-quote '+(c.rank===1?'quote-first':c.rank<=topN?'quote-top':'')}>
-      {c.rank===1&&<span className="material-rank">1</span>}<button type="button" className="material-price" onClick={()=>openHistory(r,s.name)}>¥ {formatNumber(q.tax_included_price)}</button>{c.history_count>1&&<span className="material-history-count">({c.history_count})</span>}
+    {title:'序号',key:'index',fixed:'left',width:colWidth(50),align:'center',render:(_:any,__:any,i:number)=>i+1},
+    {title:'分项名称',dataIndex:'name',fixed:'left',width:colWidth(120),ellipsis:{showTitle:false},render:(v:string)=>ellipsisText(v)},
+    ...[['category','所属分类',90],['spec','规格',90],['special_attr','特殊属性',120]].map(([dataIndex,title,width])=>({title,dataIndex,width:colWidth(Number(width)),ellipsis:{showTitle:false},align:'left',render:ellipsisText})),
+    {title:'单位',dataIndex:'unit',width:colWidth(54),align:'center',render:(v:string)=>v||'—'},
+    {title:'材料采购最低价',key:'min',width:colWidth(130),align:'right',className:'num-cell',render:(_:any,r:Material)=>r.min_price===''?'—':<Tooltip title={<div><div>最低价公司：{r.min_supplier}</div>{r.top_suppliers.map(q=><div key={q.id}>第 {q.rank} 名：{q.supplier} · ¥ {formatNumber(q.tax_included_price)}</div>)}</div>}><button type="button" className="material-price material-min-price" onClick={()=>openHistory(r)}>¥ {formatNumber(r.min_price)}</button></Tooltip>},
+    ...summary.suppliers.map(s=>({title:<div><Tooltip title={<div><div>{s.name}</div>{(()=>{const info=catalog.find(x=>x.name===s.name);return info?<div>联系电话：{info.phone||'—'}<br/>详细地址：{info.address||'—'}</div>:null})()}</div>} placement="topLeft"><span className="material-ellipsis">{s.name}</span></Tooltip><div className="material-ellipsis">{regionText(s)}</div></div>,key:s.name,width:colWidth(130),ellipsis:{showTitle:false},align:'right',className:'num-cell',render:(_:any,r:Material)=>{const c=r.supplier_quotes.find(x=>x.supplier===s.name);if(!c)return '—';const q=c.active_quote;return <Tooltip title={<div><div>历史最低价：¥ {formatNumber(c.min_quote.tax_included_price)}（{c.min_quote.inquired_at||'—'} / {taxText(c.min_quote)}）</div>{(c.history_count>1||c.is_price_increased)&&<div>最新报价：¥ {formatNumber(c.latest_quote.tax_included_price)}（{c.latest_quote.inquired_at||'—'}）</div>}{c.is_price_increased&&<div style={{color:'#ff7875'}}>较最低价上涨 +¥ {formatNumber(c.price_diff)}</div>}<div>询价人：{q.inquirer||'—'}</div><div>货期：{q.lead_time||'—'}</div><div>所属项目：{q.project_name||'—'}</div></div>}><div className={'material-quote '+(c.is_price_increased?'quote-increased':c.rank===1?'quote-first':c.rank<=topN?'quote-top':'')}>
+      {c.rank===1&&<span className="material-rank">1</span>}<button type="button" className="material-price" onClick={()=>openHistory(r,s.name)}>¥ {formatNumber(q.tax_included_price)}{c.is_price_increased&&' ↑'}</button>{c.history_count>1&&<span className="material-history-count">({c.history_count})</span>}
     </div></Tooltip>}})),
-    {...num('劳务单价','labor_unit_price'),width:110},
-    {...num('成本合价（含税）','total_cost_tax_included'),width:150,render:(v:string)=><strong style={{fontWeight:600,fontVariantNumeric:'tabular-nums'}}>{v===''?'—':'¥ '+formatNumber(v)}</strong>},
-    {title:'操作',key:'actions',fixed:'right',width:200,align:'center',render:(_:any,r:Material)=><Space size={4} wrap={false} className="material-actions"><Button type="link" size="small" onClick={()=>openEditor('quote',r)}>录价</Button><Button type="link" size="small" onClick={()=>openHistory(r)}>历史</Button><Button type="link" size="small" onClick={()=>openEditor('edit',r)}>编辑</Button><Popconfirm title="确认删除物料及其全部报价？" onConfirm={()=>removeItem(r)}><Button type="link" size="small" danger disabled={saving}>删除</Button></Popconfirm></Space>},
+    {...num('劳务单价','labor_unit_price'),width:colWidth(90)},
+    {...num('成本合价（含税）','total_cost_tax_included'),width:colWidth(140),render:(v:string)=><strong style={{fontWeight:600,fontVariantNumeric:'tabular-nums'}}>{v===''?'—':'¥ '+formatNumber(v)}</strong>},
+    {title:'操作',key:'actions',fixed:'right',width:colWidth(140),align:'center',render:(_:any,r:Material)=><Space size={4} wrap={false} className="material-actions"><Button type="link" size="small" onClick={()=>openEditor('quote',r)}>录价</Button><Button type="link" size="small" onClick={()=>openHistory(r)}>历史</Button><Button type="link" size="small" onClick={()=>openEditor('edit',r)}>编辑</Button><Popconfirm title="确认删除物料及其全部报价？" onConfirm={()=>removeItem(r)}><Button type="link" size="small" danger disabled={saving}>删除</Button></Popconfirm></Space>},
   ];
   return <div className="material-limits-page"><MaterialLimitImportModal open={importOpen} onClose={()=>setImportOpen(false)} project={project} categories={categories} onDone={x=>{setReview(x);window.dispatchEvent(new Event('workstudio-staging-changed'))}}/><ReviewDrawer item={review} open={!!review} onClose={()=>setReview(undefined)} onUpdate={setReview} onApproved={()=>{afterMutation().catch(()=>{});window.dispatchEvent(new Event('workstudio-staging-changed'))}}/><AuditLogDrawer open={auditOpen} onClose={()=>setAuditOpen(false)} project={project} defaultModule="material_limits" onReview={async id=>{const queue=await api<any[]>('/staging');const found=queue.find(x=>x.id===id);if(found)setReview(found);else message.warning('该单据已处理或已失效，无需重复核验')}}/>
     <div className="material-page-heading"><Typography.Title level={4} style={{margin:0}}>材料限定表</Typography.Title></div>
     <div className="material-kpis">{[['已收录物料','total_items'],['报价公司数','total_suppliers'],['累计报价条数','total_quotes'],['最近询价日期','latest_inquired_at']].map(([label,k])=><Card size="small" key={k}><div className="material-meta">{label}</div><strong>{summary.kpi[k]||(k==='latest_inquired_at'?'—':0)}</strong></Card>)}</div>
-    <Card size="small"><Tabs tabBarExtraContent={<Space wrap><Button onClick={()=>setCategoryOpen(true)}>管理分类</Button><Button type="primary" onClick={()=>setImportOpen(true)}>智能导入</Button><Button icon={<PlusOutlined/>} onClick={()=>openEditor('create')}>手动录入</Button><Button onClick={()=>setAuditOpen(true)}>导入记录</Button><Button icon={<ReloadOutlined/>} loading={busy} onClick={()=>{load(true).catch(()=>{});loadOptions().catch(()=>{})}}>刷新</Button></Space>} activeKey={category} onChange={setCategory} items={[{key:'all',label:'全部材料'},...categories.map(c=>({key:c,label:c}))]}/>
+    <Card size="small"><Tabs tabBarExtraContent={<Space wrap><Button onClick={()=>setCategoryOpen(true)}>管理分类</Button><Button type="primary" onClick={()=>setImportOpen(true)}>智能导入</Button><Button icon={<PlusOutlined/>} onClick={()=>openEditor('create')}>手动录入</Button><Button icon={<DownloadOutlined/>} loading={exporting} onClick={exportExcel}>导出 Excel</Button><Button onClick={()=>setAuditOpen(true)}>导入导出记录</Button><Button icon={<ReloadOutlined/>} loading={busy} onClick={()=>{load(true).catch(()=>{});loadOptions().catch(()=>{})}}>刷新</Button></Space>} activeKey={category} onChange={setCategory} items={[{key:'all',label:'全部材料'},...categories.map(c=>({key:c,label:c}))]}/>
     <Space wrap size="small" style={{marginBottom:12}}>
       <Select aria-label="数据范围" value={scope} onChange={setScope} options={[{value:'project',label:'当前项目'},{value:'all',label:'跨项目比价'}]} style={{width:125}}/>
-      <Select aria-label="比价口径" value={mode} onChange={setMode} options={[{value:'latest',label:'按最新报价'},{value:'lowest',label:'按历史最低'}]} style={{width:130}}/>
+      <Select aria-label="比价口径" value={mode} onChange={setMode} options={[{value:'latest',label:'按最新报价'},{value:'lowest',label:'按历史最低价'}]} style={{width:140}}/>
       <Select aria-label="最便宜前几家" value={topN} onChange={setTopN} options={[3,5,10].map(value=>({value,label:'前 '+value+' 家'}))} style={{width:95}}/>
       <Cascader options={chinaRegions} value={region} onChange={v=>setRegion((v||[]) as string[])} changeOnSelect showSearch allowClear placeholder="报价公司地区" style={{width:190}}/>
       <Input allowClear value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索分项名称 / 规格 / 特殊属性 / 报价公司 / 询价人" style={{width:330}}/>
       <Select allowClear showSearch value={inquirer} onChange={setInquirer} placeholder="我方询价人" options={summary.inquirers.map(value=>({value,label:value}))} style={{width:130}}/>
-      <span>共 {rows.length} 条</span><Button size="small" onClick={()=>{setScope('project');setMode('latest');setTopN(3);setRegion([]);setSearch('');setInquirer(undefined);setCategory('all')}}>重置</Button>
+      <span>共 {rows.length} 条</span><Button size="small" onClick={()=>{setScope('project');setMode('lowest');setTopN(3);setRegion([]);setSearch('');setInquirer(undefined);setCategory('all')}}>重置</Button>
     </Space>
     {selected.length>0&&<div style={{background:'#e6f4ff',padding:'8px 12px',marginBottom:12,borderRadius:4}}><Space><span>已选 {selected.length} 项</span><Button size="small" type="primary" onClick={openBatch}>批量修改</Button><Popconfirm title="确认删除所选物料及其全部报价？" onConfirm={()=>batchAction('batch-delete')}><Button danger size="small" loading={saving}>批量删除</Button></Popconfirm><Button size="small" onClick={()=>setSelected([])}>取消选择</Button></Space></div>}
     <Modal title="管理材料分类" open={categoryOpen} centered maskClosable={false} zIndex={1100} footer={null} onCancel={()=>setCategoryOpen(false)}>
@@ -132,16 +160,16 @@ export default function MaterialLimitsPage({project,refreshKey}:{project:string;
     </Modal>
     <Modal title="批量修改物料" open={batchOpen} centered maskClosable={false} onCancel={()=>setBatchOpen(false)} onOk={()=>batchAction('batch-update')} confirmLoading={saving}><Form form={batchForm} layout="vertical" size="small">
       {([['category','材料分类'],['unit','单位'],['labor_unit_price','劳务单价']] as const).map(([name,label])=><Form.Item key={name} name={name} label={<span>{label} {batchValues[name]?.length===1&&<Typography.Text type="secondary">（当前一致）</Typography.Text>}</span>} extra={<>{batchValues[name]?.length>1&&<Typography.Text type="secondary">当前包含：{batchValues[name].map(v=>v||'空').join('、')}</Typography.Text>}{name==='unit'&&<div>{units.map(unit=><Tag key={unit} style={{cursor:'pointer',marginBottom:4}} onClick={()=>quickValue(batchForm,'unit',unit)}>{unit}</Tag>)}</div>}</>}>
-        {name==='labor_unit_price'?<InputNumber stringMode min="0" placeholder="留空则不修改" style={{width:'100%'}}/>:<AutoComplete options={options(name==='category'?categories:units)} filterOption={filterOption} placeholder="留空则不修改"/>}
+        {name==='labor_unit_price'?<InputNumber stringMode min="0" placeholder="留空则不修改" style={{width:'100%'}}/>:name==='category'?<CategoryAutoComplete categories={categories} placeholder="留空则不修改"/>:<AutoComplete options={options(units)} filterOption={filterOption} placeholder="留空则不修改"/>}
       </Form.Item>)}
     </Form></Modal>
-    <Table className="material-main-table" size="small" loading={busy} rowSelection={{fixed:true,selectedRowKeys:selected,onChange:setSelected}} rowKey={r=>r.project_id+':'+r.id} dataSource={rows} columns={columns} tableLayout="auto" scroll={{x:'max-content'}} pagination={{pageSize:20,showSizeChanger:false}}/>
+    <div ref={tableContainer} style={{width:'100%',minWidth:0}}><Table className="material-main-table" style={{width:'100%'}} size="small" loading={busy} rowSelection={{fixed:true,columnWidth:colWidth(40),selectedRowKeys:selected,onChange:setSelected}} rowKey={r=>r.project_id+':'+r.id} dataSource={rows} columns={columns} tableLayout="fixed" scroll={{x:tableWidth>containerWidth&&containerWidth>0?tableWidth:'100%'}} pagination={{pageSize:20,showSizeChanger:false}}/></div>
     </Card>
     <Modal title={editor?.mode==='edit'?'编辑物料':editor?.mode==='editQuote'?'编辑报价':editor?.mode==='quote'?'新增报价':'录入物料 / 新增报价'} open={!!editor} centered maskClosable={false} width={680} zIndex={1100} styles={{body:{maxHeight:'72vh',overflowY:'auto',paddingTop:8,paddingRight:8}}} onCancel={()=>!saving&&setEditor(undefined)} onOk={save} confirmLoading={saving} cancelButtonProps={{disabled:saving}}>
       <Form form={form} layout="vertical" size="small">
         {(editor?.mode==='quote'||editor?.mode==='editQuote')&&editor.item&&<div style={{background:'#e6f4ff',borderRadius:4,padding:'8px 12px',marginBottom:12,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}} title={[editor.item.name,editor.item.spec,editor.item.special_attr,editor.item.unit].filter(Boolean).join(' | ')}>{[editor.item.name,editor.item.spec||'—',editor.item.special_attr||'—',editor.item.unit||'—'].join(' | ')}</div>}
         {editor?.mode!=='quote'&&editor?.mode!=='editQuote'&&<Row gutter={[14,0]}>{fields.map(([name,label])=><Col span={12} key={name}><Form.Item name={name} label={label} style={{marginBottom:12}} rules={name==='name'?[{required:true,whitespace:true,message:'请输入分项名称'}]:[]} extra={name==='unit'?<div>{units.map(unit=><Tag key={unit} style={{cursor:'pointer',marginBottom:4}} onClick={()=>quickValue(form,'unit',unit)}>{unit}</Tag>)}</div>:undefined}>
-          {name==='labor_unit_price'?<InputNumber stringMode min="0" style={{width:'100%'}}/>:name==='category'||name==='unit'?<AutoComplete options={options(name==='category'?categories:units)} filterOption={filterOption}/>:<Input/>}
+          {name==='labor_unit_price'?<InputNumber stringMode min="0" style={{width:'100%'}}/>:name==='category'?<CategoryAutoComplete categories={categories}/>:name==='unit'?<AutoComplete options={options(units)} filterOption={filterOption}/>:<Input/>}
         </Form.Item></Col>)}</Row>}
         {editor?.mode!=='edit'&&<><Typography.Title level={5}>报价信息{editor?.mode==='create'?'（可选）':''}</Typography.Title>
           <Row gutter={[14,0]}><Col span={12}><Form.Item name="supplier" label="报价公司" required={editor?.mode!=='create'} dependencies={['price']} rules={[({getFieldValue})=>({validator:(_,v)=>(editor?.mode!=='create'||getFieldValue('price')!=null)&&!String(v||'').trim()?Promise.reject(new Error('请输入报价公司')):Promise.resolve()})]}><AutoComplete options={catalog.map(s=>({value:s.name}))} filterOption={(input,option)=>String(option?.value).includes(input)} onSelect={value=>{const s=catalog.find(x=>x.name===value);form.setFieldsValue({region:[s.province,s.city].filter(Boolean),brand_region:s.brand_region||''})}}><Input placeholder="输入或选择公司" autoFocus={editor?.mode==='quote'||editor?.mode==='editQuote'}/></AutoComplete></Form.Item></Col>

@@ -4,11 +4,19 @@ from typing import Literal, Optional
 from uuid import uuid4
 from pathlib import Path
 from contextlib import ExitStack
+from tempfile import TemporaryDirectory
+from urllib.parse import quote as urlquote
 import unicodedata
+import re
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, ValidationError
 from filelock import FileLock
 from ..core import storage
+from ..core.audit import add_log
+from ..core.vault import Vault, safe_name
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 router = APIRouter()
 KEYS = ('category', 'name', 'spec', 'special_attr', 'unit')
@@ -71,6 +79,7 @@ class ItemPatch(BaseModel):
     special_attr: Optional[str] = None
     unit: Optional[str] = None
     labor_unit_price: Optional[str] = None
+    merge_if_exists: bool = False
 
 def path_for(pid):
     pid = storage.resolve_project_id(pid)
@@ -91,6 +100,16 @@ def find(data, item_id):
     if not item:
         raise HTTPException(404, '物料不存在')
     return item
+
+def merge_quotes(target, source):
+    quotes = target.setdefault('quotes', [])
+    known_ids = {quote.get('id') for quote in quotes if quote.get('id')}
+    for quote in source.get('quotes', []):
+        quote_id = quote.get('id')
+        if not quote_id or quote_id not in known_ids:
+            quotes.append(quote)
+            if quote_id:
+                known_ids.add(quote_id)
 
 def make_quote(model):
     q = model.model_dump(mode='json')
@@ -128,6 +147,18 @@ class CategoryRename(BaseModel):
 def category_path():
     storage.DATA_ROOT.mkdir(parents=True, exist_ok=True)
     return storage.DATA_ROOT / 'material_categories.json'
+
+def ensure_categories_registered(categories: list[str]):
+    path = category_path()
+    with FileLock(str(path) + '.transaction.lock'):
+        names = storage.read_json(path, []) or []
+        updated = list(dict.fromkeys(name.strip() for name in names if isinstance(name, str) and name.strip()))
+        for category in categories:
+            name = category.strip() if isinstance(category, str) else ''
+            if name and name not in updated:
+                updated.append(name)
+        if updated != names:
+            storage.write_json(path, updated)
 
 def category_names(paths):
     names = list(storage.read_json(category_path(), []) or [])
@@ -226,6 +257,7 @@ def create(project_id: str, body: Item):
     with FileLock(str(path) + '.transaction.lock'):
         data = load(path)
         value = body.model_dump(exclude={'quote'})
+        value['category'] = value['category'].strip()
         if not value['name'].strip():
             raise HTTPException(422, '分项名称不能为空')
         value['labor_unit_price'] = money(value['labor_unit_price'])
@@ -238,7 +270,8 @@ def create(project_id: str, body: Item):
             item['quotes'].append(q)
             save_supplier(q)
         storage.write_json(path, data)
-        return item
+    ensure_categories_registered([item.get('category', '')])
+    return item
 
 class BatchItems(BaseModel):
     item_ids: list[str]
@@ -258,13 +291,25 @@ def batch_update(project_id: str, body: BatchUpdate):
         data = load(path)
         ids = set(body.item_ids)
         candidates = [{**item, **values} if item['id'] in ids else item for item in data['items']]
-        keys = [key(item) for item in candidates]
-        if len(keys) != len(set(keys)):
-            raise HTTPException(409, '修改后存在相同物料，请调整修改内容')
         count = sum(item['id'] in ids for item in data['items']) if values else 0
-        data['items'] = candidates
+        changed_keys = {key(item) for item in candidates if item['id'] in ids} if values else set()
+        merged = 0
+        first_by_key = {}
+        kept = []
+        for candidate in candidates:
+            candidate_key = key(candidate)
+            if candidate_key in changed_keys and candidate_key in first_by_key:
+                merge_quotes(first_by_key[candidate_key], candidate)
+                merged += 1
+            else:
+                kept.append(candidate)
+                if candidate_key in changed_keys:
+                    first_by_key[candidate_key] = candidate
+        data['items'] = kept
         storage.write_json(path, data)
-    return {'updated_count': count}
+    if count and 'category' in values:
+        ensure_categories_registered([values['category']])
+    return {'updated_count': count, 'merged_count': merged}
 
 @router.post('/projects/{project_id}/material-limits/items/batch-delete')
 def batch_delete(project_id: str, body: BatchItems):
@@ -284,17 +329,31 @@ def edit(project_id: str, item_id: str, body: ItemPatch):
     with FileLock(str(path) + '.transaction.lock'):
         data = load(path)
         item = find(data, item_id)
-        values = body.model_dump(exclude_none=True)
+        values = body.model_dump(exclude_none=True, exclude={'merge_if_exists'})
+        if 'category' in values:
+            values['category'] = values['category'].strip()
         if 'name' in values and not values['name'].strip():
             raise HTTPException(422, '分项名称不能为空')
         if 'labor_unit_price' in values:
             values['labor_unit_price'] = money(values['labor_unit_price'])
         candidate = {**item, **values}
-        if any(x['id'] != item_id and key(x) == key(candidate) for x in data['items']):
-            raise HTTPException(409, '已存在相同物料，请在已有物料中追加报价')
-        item.update(values)
+        target = next((x for x in data['items'] if x['id'] != item_id and key(x) == key(candidate)), None)
+        if target:
+            if not body.merge_if_exists:
+                raise HTTPException(409, {'code': 'DUPLICATE_ITEM', 'message': '已存在相同物料，是否将当前物料的报价合并到已有物料中？', 'target_item_id': target['id'], 'source_quote_count': len(item.get('quotes', []))})
+            source_quote_count = len(item.get('quotes', []))
+            merge_quotes(target, item)
+            if 'labor_unit_price' in values and Decimal(values['labor_unit_price']) > 0 and Decimal(str(target.get('labor_unit_price') or '0')) == 0:
+                target['labor_unit_price'] = values['labor_unit_price']
+            data['items'].remove(item)
+            result = {'merged': True, 'item': target, 'merged_quotes': source_quote_count}
+        else:
+            item.update(values)
+            result = item
         storage.write_json(path, data)
-        return item
+    if 'category' in values:
+        ensure_categories_registered([values['category']])
+    return result
 
 @router.delete('/projects/{project_id}/material-limits/items/{item_id}')
 def delete_item(project_id: str, item_id: str):
@@ -364,7 +423,7 @@ def delete_quote(project_id: str, item_id: str, quote_id: str):
     return {'ok': True}
 
 @router.get('/projects/{project_id}/material-limits/summary')
-def summary(project_id: str, scope: Literal['project', 'all'] = 'project', compare_mode: Literal['latest', 'lowest'] = 'latest', top_n: int = Query(3, ge=1, le=100), province: str = '', city: str = ''):
+def summary(project_id: str, scope: Literal['project', 'all'] = 'project', compare_mode: Literal['latest', 'lowest'] = 'lowest', top_n: int = Query(3, ge=1, le=100), province: str = '', city: str = ''):
     current = path_for(project_id)
     names = {p['id']: p['name'] for p in storage.ensure_projects_index()}
     paths = sorted(storage.PROJECTS_DIR.glob('*/material_limits.json')) if scope == 'all' else [current]
@@ -394,7 +453,13 @@ def summary(project_id: str, scope: Literal['project', 'all'] = 'project', compa
         for supplier, history in groups.items():
             history.sort(key=lambda q: (q['inquired_at'], q['created_at'], q['id']), reverse=True)
             lowest = min(history, key=lambda q: Decimal(q['tax_included_price']))
-            comparisons.append({'supplier': supplier, 'latest_quote': history[0], 'lowest_quote': lowest, 'history_count': len(history), 'active_quote': history[0] if compare_mode == 'latest' else lowest})
+            difference = Decimal(history[0]['tax_included_price']) - Decimal(lowest['tax_included_price'])
+            price_diff = format(difference, 'f') if difference > 0 else ''
+            if price_diff and '.' not in price_diff:
+                price_diff += '.00'
+            elif price_diff and len(price_diff.partition('.')[2]) < 2:
+                price_diff += '0'
+            comparisons.append({'supplier': supplier, 'latest_quote': history[0], 'min_quote': lowest, 'lowest_quote': lowest, 'is_price_increased': difference > 0, 'price_diff': price_diff, 'history_count': len(history), 'active_quote': history[0] if compare_mode == 'latest' else lowest})
         comparisons.sort(key=lambda x: (Decimal(x['active_quote']['tax_included_price']), x['supplier']))
         for rank, comparison in enumerate(comparisons, 1):
             comparison['rank'] = rank
@@ -403,6 +468,115 @@ def summary(project_id: str, scope: Literal['project', 'all'] = 'project', compa
         item['quotes'].sort(key=lambda q: (q['inquired_at'], q['created_at']), reverse=True)
         rows.append(item)
     return {'kpi': {'total_items': len(rows), 'total_suppliers': len(supplier_info), 'total_quotes': count, 'latest_inquired_at': max(dates, default='')}, 'categories': sorted({r['category'] for r in rows if r['category']}), 'suppliers': [{'name': name, 'province': q['province'], 'city': q['city']} for name, q in sorted(supplier_info.items())], 'inquirers': sorted(inquirers), 'rows': rows}
+
+@router.post('/projects/{project_id}/material-limits/export')
+def export_material_limits(project_id: str):
+    path = path_for(project_id)
+    pid = path.parent.name
+    project = next((p for p in storage.ensure_projects_index() if p.get('id') == pid), None)
+    project_name = (project or {}).get('name') or pid
+    safe_project = safe_name(project_name).replace('..', '_').rstrip(' .') or '未指定'
+    filename = f'{safe_project}-材料限定表-{date.today():%Y%m%d}.xlsx'
+    with FileLock(str(path) + '.transaction.lock'):
+        items = load(path)['items']
+    suppliers = sorted({q['supplier'] for item in items for q in item.get('quotes', []) if q.get('supplier')})
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    groups = {}
+    for item in items:
+        groups.setdefault(str(item.get('category') or '').strip() or '未分类', []).append(item)
+    if not groups:
+        groups['材料限定表'] = []
+    used_names = set()
+    thin = Side(style='thin', color='000000')
+    outer = Side(style='medium', color='1F4E78')
+    for category, group in groups.items():
+        base_name = re.sub(r'[\\/?*\[\]:\x00-\x1f]', '_', category).strip().strip("'")[:31] or '未分类'
+        name, number = base_name, 1
+        while name.casefold() in used_names:
+            suffix = f' ({number})'
+            name = base_name[:31-len(suffix)] + suffix
+            number += 1
+        used_names.add(name.casefold())
+        sheet = workbook.create_sheet(name)
+        group_suppliers = sorted({q['supplier'] for item in group for q in item.get('quotes', []) if q.get('supplier')})
+        last_col = 7 + len(group_suppliers)
+        last_row = 3 + len(group)
+        labor_col = get_column_letter(6 + len(group_suppliers))
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+        sheet.cell(1, 1, '公司成本测算限定表')
+        headings = ['序号', '分项名称', '规格', '单位', '材料采购最低价', *group_suppliers, '劳务单价', '成本合价（含税）']
+        for col, heading in enumerate(headings, 1):
+            cell = sheet.cell(2, col, heading)
+            cell.data_type = 's'
+        sheet.cell(3, 1, '品牌/地区')
+        for col, supplier in enumerate(group_suppliers, 6):
+            history = sorted((q for item in group for q in item.get('quotes', []) if q.get('supplier') == supplier),
+                             key=lambda q: (q.get('inquired_at', ''), q.get('created_at', ''), q.get('id', '')), reverse=True)
+            brand = next((str(q.get('brand_region') or '').strip() for q in history if str(q.get('brand_region') or '').strip()), '')
+            region = next(('·'.join(str(q.get(k) or '').strip() for k in ('province', 'city') if str(q.get(k) or '').strip()) for q in history if q.get('province') or q.get('city')), '')
+            cell = sheet.cell(3, col, brand or region)
+            cell.data_type = 's'
+        for index, item in enumerate(group, 1):
+            row = index + 3
+            spec = '  '.join(str(item.get(k) or '').strip() for k in ('spec', 'special_attr') if str(item.get(k) or '').strip())
+            for col, value in enumerate([index, item.get('name', ''), spec, item.get('unit', '')], 1):
+                cell = sheet.cell(row, col, value)
+                if isinstance(value, str):
+                    cell.data_type = 's'
+            prices = {}
+            for q in item.get('quotes', []):
+                supplier = q.get('supplier')
+                if supplier:
+                    price = Decimal(str(q['tax_included_price']))
+                    if supplier not in prices or price < prices[supplier]:
+                        prices[supplier] = price
+            for col, supplier in enumerate(group_suppliers, 6):
+                if supplier in prices:
+                    sheet.cell(row, col, float(prices[supplier]))
+            if group_suppliers:
+                supplier_range = f'F{row}:{get_column_letter(5 + len(group_suppliers))}{row}'
+                sheet.cell(row, 5, f'=IF(COUNT({supplier_range})>0,MIN({supplier_range}),"")')
+            labor = Decimal(str(item.get('labor_unit_price') or '0'))
+            if labor > 0:
+                sheet.cell(row, 6 + len(group_suppliers), float(labor))
+            sheet.cell(row, last_col, f'=IF(AND(E{row}="",{labor_col}{row}=""),"",N(E{row})+N({labor_col}{row}))')
+        for row in range(1, last_row + 1):
+            sheet.row_dimensions[row].height = 30 if row == 1 else 38 if row == 2 else 22
+            for col in range(1, last_col + 1):
+                cell = sheet.cell(row, col)
+                cell.border = Border(left=outer if col == 1 else thin, right=outer if col == last_col else thin,
+                                     top=outer if row == 1 else thin, bottom=outer if row == last_row else thin)
+                cell.alignment = Alignment(horizontal='left' if row >= 4 and col == 2 else 'center', vertical='center', wrap_text=row == 2)
+                cell.font = Font(name='等线', size=14 if row == 1 else 10, bold=row <= 2 or (row >= 4 and col >= 5), color='FFFFFF' if row <= 2 else '000000')
+                if row <= 3:
+                    color = '002060' if row == 1 else ('0070C0' if col <= 5 else '2F5597') if row == 2 else 'D9E1F2'
+                    cell.fill = PatternFill('solid', fgColor=color)
+                if row >= 4 and col >= 5:
+                    cell.number_format = '0.00'
+        widths = [8, 20, 24, 8, 16, *([18] * len(group_suppliers)), 14, 18]
+        for col, width in enumerate(widths, 1):
+            sheet.column_dimensions[get_column_letter(col)].width = width
+        sheet.freeze_panes = 'A4'
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.page_setup.orientation = 'landscape'
+        sheet.page_setup.fitToWidth = 1
+        sheet.page_setup.fitToHeight = 0
+    workbook.calculation.fullCalcOnLoad = True
+    workbook.calculation.forceFullCalc = True
+    storage.DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='material-export-', dir=storage.DATA_ROOT) as directory:
+        export_path = Path(directory) / filename
+        workbook.save(export_path)
+        archived = Vault(root=storage.VAULT_DIR).archive(export_path, pid)
+    stored_filename = Path(archived['vault_path']).name
+    add_log(pid, module='material_limits', action='export', status='completed',
+            source_file=stored_filename, original_filename=filename, file_name=filename,
+            file_sha256=archived['sha256'], vault_path=archived['vault_path'], record_count=len(items),
+            summary=f'导出材料限定表（共 {len(items)} 条物料，{len(suppliers)} 家报价公司）')
+    encoded = urlquote(stored_filename, safe='')
+    return {'filename': filename, 'stored_filename': stored_filename,
+            'download_url': f'/api/vault/download/{encoded}', 'view_url': f'/api/vault/view/{encoded}', 'item_count': len(items)}
 
 class ImportPayload(BaseModel):
     phone: str = ''
@@ -429,6 +603,7 @@ def approve_import(item, payload):
         if not material.name.strip():
             raise HTTPException(422, '分项名称不能为空')
         values = material.model_dump(exclude={'quote'})
+        values['category'] = values['category'].strip()
         values['labor_unit_price'] = money(values['labor_unit_price'])
         quote = Quote(**{**body.model_dump(exclude={'items'}), 'price': row.get('price', ''), 'brand_region': row.get('brand_region', ''), 'remark': row.get('remark', ''), 'lead_time': row.get('lead_time', ''), 'source_file': item['vault_path'], 'sha256': item['sha256']})
         prepared.append((values, make_quote(quote)))
@@ -442,6 +617,7 @@ def approve_import(item, payload):
                 data['items'].append(material)
             material['quotes'].append(quote)
         storage.write_json(path, data)
+    ensure_categories_registered([values['category'] for values, _ in prepared])
     save_supplier(prepared[-1][1])
     return len(prepared)
 

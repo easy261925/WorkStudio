@@ -13,3 +13,10 @@ python-multipart>=0.0.9
 python-dotenv>=1.0
 
 xlrd>=2.0
+
+ezdxf
+
+Pillow
+numpy
+matplotlib
+PyMuPDF

@@ -10,8 +10,10 @@ def _fallback(rows,module):
     if label in text or key in text.lower(): mapping[key]=cell.rstrip('0123456789')
  return {'module':module,'sheet_type':module,'header_row':1,'data_start_row':2,'rows_per_record':1,'column_map':mapping,'uncertain_fields':[],'validation_warnings':['mapping_fallback']}
 def infer_excel_mapping(sheet_preview_rows,module_hint='adhoc',model_id=None):
- model_id=model_id or 'local:'+os.getenv('WORKSTUDIO_LOCAL_LLM_MODEL','qwen3-vl:8b').split(',')[0].strip()
  try:
+  if not model_id:
+   from .vision_parser import default_model_id
+   model_id=default_model_id()
   from .llm_client import request_model
   prompt=json.dumps({'schema':SCHEMAS.get(module_hint,SCHEMAS['adhoc']),'preview':sheet_preview_rows},ensure_ascii=False)
   content=request_model(model_id,'仅返回 JSON 字段映射对象',prompt)

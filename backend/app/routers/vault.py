@@ -150,6 +150,27 @@ def word(path: Path):
     return '<article class="paper">' + ''.join(blocks) + '</article>'
 
 
+@router.get('/preview-excel/{stored_filename}')
+def preview_excel(stored_filename: str):
+    path = find_file(stored_filename)
+    if path.suffix.lower() not in {'.xlsx', '.xlsm'}:
+        raise HTTPException(415, '该格式暂不支持快速预览，请下载原文件查看')
+    try:
+        wb = load_workbook(path, data_only=True, read_only=True)
+        try:
+            sheets = []
+            for ws in wb.worksheets:
+                total_rows = ws.max_row or 0
+                total_columns = ws.max_column or 0
+                rows = [[v.strftime('%Y-%m-%d %H:%M:%S') if isinstance(v, datetime) and v.time() != datetime.min.time() else v.strftime('%Y-%m-%d') if isinstance(v, (date, datetime)) else '' if v is None else str(v) for v in row] for row in ws.iter_rows(min_row=1, max_row=min(total_rows, 300), max_col=min(total_columns, 30), values_only=True)] if total_rows and total_columns else []
+                sheets.append({'name': ws.title, 'total_rows': total_rows, 'truncated': total_rows > 300 or total_columns > 30, 'rows': rows})
+            return {'filename': display_name(stored_filename), 'sheets': sheets}
+        finally:
+            wb.close()
+    except Exception:
+        raise HTTPException(422, '表格无法预览，请下载原文件查看')
+
+
 @router.get('/download/{stored_filename}')
 def download(stored_filename: str):
     path = find_file(stored_filename)

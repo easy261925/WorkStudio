@@ -36,6 +36,20 @@ def test_view_archived_files_and_download(isolate_data):
         response = client.get('/api/vault/view/' + name)
         assert response.status_code == 200 and response.content == content
         assert 'inline' in response.headers['content-disposition']
+        assert response.headers['content-type'].startswith({'pdf':'application/pdf','png':'image/png'}[ext])
+
+
+def test_excel_preview_limits_and_invalid_files(isolate_data):
+    root=isolate_data['VAULT_DIR']; root.mkdir(parents=True)
+    wb=Workbook(); ws=wb.active; ws.title='测试'; ws['AE301']='末尾'; ws['A1']=datetime(2026,12,27)
+    wb.save(root/'test.xlsx')
+    client=TestClient(app); response=client.get('/api/vault/preview-excel/test.xlsx')
+    assert response.status_code==200
+    sheet=response.json()['sheets'][0]
+    assert sheet['total_rows']==301 and sheet['truncated'] and len(sheet['rows'])==300 and len(sheet['rows'][0])==30
+    assert sheet['rows'][0][0]=='2026-12-27' and sheet['rows'][0][1]==''
+    assert client.get('/api/vault/preview-excel/missing.xlsx').status_code==404
+    assert client.get('/api/vault/preview-excel/..%5csecret.xlsx').status_code in (400,404)
 
 
 def test_csv_docx_and_unknown_formats(isolate_data):
@@ -82,8 +96,15 @@ def test_vault_blocks_traversal_and_symlink_escape(isolate_data, tmp_path):
     root.mkdir(parents=True)
     secret = tmp_path / 'secret.txt'
     secret.write_text('secret')
-    (root / 'link.txt').symlink_to(secret)
     client = TestClient(app)
-    for name in ['%2e%2e%2fsecret.txt', '..%5csecret.txt', '..secret.txt', 'link.txt']:
+    paths = ['%2e%2e%2fsecret.txt', '..%5csecret.txt', '..secret.txt']
+    try:
+        (root / 'link.txt').symlink_to(secret)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) != 1314:
+            raise
+    else:
+        paths.append('link.txt')
+    for name in paths:
         assert client.get('/api/vault/view/' + name).status_code in (400, 404)
         assert client.get('/api/vault/download/' + name).status_code in (400, 404)

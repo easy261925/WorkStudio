@@ -22,7 +22,7 @@ def test_models_and_reparse(tmp_path, monkeypatch):
  write_json(Path('data/staging/pending_review.json'), [{'id':'i1','project_id':'p1','module':'adhoc','vault_path':str(tmp_path/'x.png'),'payload':{}}]); (tmp_path/'x.png').write_bytes(b'x')
  import httpx
  monkeypatch.setattr(httpx,'get',lambda *a,**k:httpx.Response(200,json={'models':[{'name':'qwen3-vl:8b'},{'name':'minicpm-v'}]},request=httpx.Request('GET',a[0])))
- c=TestClient(app); models=c.get('/api/ingest/models').json(); assert models[0]['model_id']=='local:qwen3-vl:8b' and models[0]['is_default']
+ c=TestClient(app); models=c.get('/api/ingest/models').json(); assert models[0]['model_id']=='local:qwen3-vl:8b' and not models[0]['is_default']
  r=c.post('/api/staging/i1/reparse',json={'model':'local:minicpm-v'}); assert r.status_code==200 and r.json()['parsed_by_model']=='local:minicpm-v'
 
 def test_models_load_all_cloud_from_env(tmp_path, monkeypatch):

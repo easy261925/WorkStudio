@@ -25,11 +25,17 @@ def available_models():
     if key:
         out += [{'provider':'cloud','label':('云端免费: ' if m in _split('WORKSTUDIO_FREE_LLM_MODELS') else '云端: ')+m,'model_id':'cloud:'+m,'is_free':m in _split('WORKSTUDIO_FREE_LLM_MODELS'),'is_local':False,'is_available':True,'is_default':False} for m in _split('WORKSTUDIO_LLM_MODEL')]
     if out:
-        preferred = next((m for m in out if m['is_free']), out[0])
-        preferred['is_default'] = True
+        try:
+            selected = default_model_id(out)
+            next(m for m in out if m['model_id'] == selected)['is_default'] = True
+        except ValueError:
+            pass
     return out
 def parse(path: Path, model_id=None) -> ParseResult:
-    model_id=model_id or next((m['model_id'] for m in available_models()), 'local:未安装模型'); provider,_,model=model_id.partition(':')
+    if not model_id:
+        try: model_id=default_model_id()
+        except ValueError: return ParseResult(module='adhoc', uncertain_fields=['date','supplier','amount','items'], validation_warnings=['未配置可用的云端识别模型，请配置 GLM 或手动选择模型'], confidence=0.0, source_anchors=[{'page':1}])
+    provider,_,model=model_id.partition(':')
     if provider=='local':
         base=os.getenv('WORKSTUDIO_LOCAL_LLM_BASE_URL','http://localhost:11434/v1')
         try:
@@ -44,9 +50,9 @@ def parse(path: Path, model_id=None) -> ParseResult:
 
 def default_model_id(models=None):
     models = available_models() if models is None else models
-    preferred = next((m for m in models if m.get('is_free') and m.get('is_available')), None)
-    preferred = preferred or next((m for m in models if m.get('is_available')), None)
-    preferred = preferred or (models[0] if models else None)
+    available = [m for m in models if m.get('is_available', True) and not (m.get('is_local') or m.get('provider') == 'local' or m.get('model_id','').startswith('local:'))]
+    preferred = next((m for m in available if 'glm' in m.get('model_id','').lower()), None)
+    preferred = preferred or (available[0] if available else None)
     if preferred is None:
-        raise ValueError('没有已配置的解析模型')
+        raise ValueError('没有可用的云端识别模型，请配置 GLM 或手动选择模型')
     return preferred['model_id']
